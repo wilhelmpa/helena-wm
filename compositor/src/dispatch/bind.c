@@ -1019,6 +1019,140 @@ int32_t set_workspace_name(const Arg *arg) {
 	return 0;
 }
 
+static uint32_t remap_tagmask_after_delete(uint32_t mask, uint32_t del_tag,
+										   int max_tag, uint32_t fallback_tag) {
+	uint32_t out = mask & ~TAGMASK;
+	uint32_t normal_in = mask & TAGMASK;
+	if (!normal_in)
+		return out;
+
+	uint32_t normal_out = 0;
+	for (int t = 1; t <= max_tag && t <= 31; t++) {
+		uint32_t bit = 1u << (t - 1);
+		if (!(normal_in & bit))
+			continue;
+		if ((uint32_t)t < del_tag) {
+			normal_out |= bit;
+		} else if ((uint32_t)t == del_tag) {
+			normal_out |= (1u << (fallback_tag - 1));
+		} else {
+			normal_out |= (1u << (t - 2));
+		}
+	}
+	if (!normal_out)
+		normal_out = (1u << (fallback_tag - 1));
+	return out | (normal_out & TAGMASK);
+}
+
+void delete_workspace_on_monitor(Monitor *m, uint32_t tag, bool notify_shell) {
+	int max_tag = config.tag_num;
+	if (max_tag < 1)
+		max_tag = 1;
+	if (max_tag > 31)
+		max_tag = 31;
+	if (!m || tag < 1 || (int)tag > max_tag)
+		return;
+
+	uint32_t client_fallback = (tag > 1) ? (tag - 1) : 1;
+
+	Client *c;
+	wl_list_for_each(c, &server.clients, link) {
+		if (c->mon != m || c->isglobal)
+			continue;
+		if (c->tags & TAGMASK) {
+			c->tags = remap_tagmask_after_delete(c->tags, tag, max_tag,
+												 client_fallback);
+			client_reparent_group(c);
+		}
+		if (c->oldtags & TAGMASK) {
+			c->oldtags = remap_tagmask_after_delete(c->oldtags, tag, max_tag,
+													client_fallback);
+		}
+	}
+
+	for (int t = (int)tag; t < max_tag && t < 31; t++) {
+		memcpy(m->workspace_names[t], m->workspace_names[t + 1],
+			   sizeof(m->workspace_names[t]));
+	}
+	m->workspace_names[max_tag][0] = '\0';
+
+	if (m->pertag) {
+		for (int t = (int)tag; t < max_tag && t + 1 < PERTAG_SLOTS; t++) {
+			m->pertag->ltidxs[t] = m->pertag->ltidxs[t + 1];
+			m->pertag->nmasters[t] = m->pertag->nmasters[t + 1];
+			m->pertag->mfacts[t] = m->pertag->mfacts[t + 1];
+			m->pertag->no_hide[t] = m->pertag->no_hide[t + 1];
+			m->pertag->no_render_border[t] = m->pertag->no_render_border[t + 1];
+			m->pertag->open_as_floating[t] = m->pertag->open_as_floating[t + 1];
+		}
+		if (max_tag < PERTAG_SLOTS) {
+			if (m->pertag->config_ltidxs[max_tag])
+				m->pertag->ltidxs[max_tag] = m->pertag->config_ltidxs[max_tag];
+			m->pertag->nmasters[max_tag] = (int32_t)config.default_nmaster;
+			m->pertag->mfacts[max_tag] = config.default_mfact;
+			m->pertag->no_hide[max_tag] = 0;
+			m->pertag->no_render_border[max_tag] = 0;
+			m->pertag->open_as_floating[max_tag] = 0;
+		}
+	}
+
+	bool has_shifted = m->workspace_names[tag][0] != '\0';
+	if (!has_shifted) {
+		uint32_t shifted_bit = (1u << (tag - 1)) & TAGMASK;
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->mon == m && !c->isglobal && (c->tags & shifted_bit)) {
+				has_shifted = true;
+				break;
+			}
+		}
+	}
+	uint32_t view_fallback =
+		(has_shifted && (int)tag < max_tag) ? tag : client_fallback;
+
+	m->tagset[0] =
+		remap_tagmask_after_delete(m->tagset[0], tag, max_tag, view_fallback);
+	m->tagset[1] =
+		remap_tagmask_after_delete(m->tagset[1], tag, max_tag, view_fallback);
+	if (m->pertag)
+		m->pertag->curtag = get_tags_first_tag_num(m->tagset[m->seltags]);
+
+	if (workspace_overview_is_active_on(m)) {
+		workspace_overview_rebuild_on(m);
+	} else {
+		arrange(m, false, false);
+		wl_list_for_each(c, &server.clients, link) {
+			if (c->mon == m)
+				client_update_visibility(c);
+		}
+		client_focus(client_focus_top(m), 0);
+	}
+
+	printstatus(IPC_WATCH_ARRANGGE);
+	if (notify_shell)
+		ipc_notify_workspace_deleted(m, tag);
+}
+
+int32_t delete_workspace(const Arg *arg) {
+	if (!arg || arg->i < 1 || arg->i >= 32)
+		return 0;
+	Monitor *target = NULL;
+	if (arg->v && arg->v[0] != '\0') {
+		Monitor *m;
+		wl_list_for_each(m, &server.monitors, link) {
+			if (m->wlr_output && m->wlr_output->name &&
+				strcmp(m->wlr_output->name, arg->v) == 0) {
+				target = m;
+				break;
+			}
+		}
+	} else {
+		target = server.selected_monitor;
+	}
+	if (target)
+		delete_workspace_on_monitor(target, (uint32_t)arg->i, false);
+	return 0;
+}
+
 int32_t set_key_mode(const Arg *arg) {
 	snprintf(server.key_mode.mode, sizeof(server.key_mode.mode), "%.27s",
 			 arg->v);

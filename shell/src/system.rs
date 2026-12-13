@@ -163,6 +163,14 @@ pub fn sync_all_workspace_names_to_wm(cfg: &ShellConfig, monitors: &[String]) {
     });
 }
 
+/// Dispatch `delete_workspace` for a monitor & tag (1..=9) to the Helena compositor.
+pub fn dispatch_delete_workspace(connector: &str, tag: i32) {
+    if connector.is_empty() || !(1..=9).contains(&tag) {
+        return;
+    }
+    mmsg_dispatch(&[&format!("delete_workspace,{connector},{tag}")]);
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct ClientInfo {
     pub id: i64,
@@ -2354,6 +2362,22 @@ impl ShellConfig {
         for (new_tag, old_name) in snapshot {
             self.set_workspace_name(connector, new_tag, old_name.as_deref().unwrap_or(""));
         }
+    }
+
+    /// Delete a monitor's workspace name at `tag` (1..=9) and shift following names (`tag+1..=9`) down by 1.
+    pub fn delete_workspace_name(&mut self, connector: &str, tag: i32) {
+        if connector.is_empty() || !(1..=9).contains(&tag) {
+            return;
+        }
+        self.workspace_names.remove(&format!("{connector}:{tag}"));
+        for t in (tag + 1)..=9 {
+            let src_key = format!("{connector}:{t}");
+            let dst_key = format!("{connector}:{}", t - 1);
+            if let Some(val) = self.workspace_names.remove(&src_key) {
+                self.workspace_names.insert(dst_key, val);
+            }
+        }
+        self.workspace_names.remove(&format!("{connector}:9"));
     }
 
     pub fn pinned_for_monitor(&self, connector: &str) -> &[String] {
@@ -4743,6 +4767,30 @@ mod tests {
             format_set_workspace_name_arg("DP-2", 5, ""),
             "set_workspace_name,DP-2,5,"
         );
+    }
+
+    #[test]
+    fn test_delete_workspace_name_shifts_following_tags() {
+        use super::ShellConfig;
+        let mut cfg = ShellConfig::default();
+        cfg.set_workspace_name("DP-3", 1, "Main");
+        cfg.set_workspace_name("DP-3", 2, "M5");
+        cfg.set_workspace_name("DP-3", 3, "Privat");
+        cfg.set_workspace_name("DP-3", 4, "Praxis");
+        cfg.set_workspace_name("DP-3", 6, "Mail");
+        cfg.set_workspace_name("DP-3", 9, "Media");
+        cfg.set_workspace_name("DP-2", 3, "KeepMe");
+
+        cfg.delete_workspace_name("DP-3", 3);
+
+        assert_eq!(cfg.workspace_name("DP-3", 1), Some("Main"));
+        assert_eq!(cfg.workspace_name("DP-3", 2), Some("M5"));
+        assert_eq!(cfg.workspace_name("DP-3", 3), Some("Praxis"));
+        assert_eq!(cfg.workspace_name("DP-3", 4), None);
+        assert_eq!(cfg.workspace_name("DP-3", 5), Some("Mail"));
+        assert_eq!(cfg.workspace_name("DP-3", 8), Some("Media"));
+        assert_eq!(cfg.workspace_name("DP-3", 9), None);
+        assert_eq!(cfg.workspace_name("DP-2", 3), Some("KeepMe"));
     }
 
     #[test]

@@ -141,6 +141,7 @@ pub enum MenuHitAction {
     SelectWsEditTag(i32),
     SaveWsName,
     ClearWsName,
+    DeleteWs,
     SaveSession,
     RestoreSession,
     ToggleAutoRestoreSession,
@@ -282,6 +283,7 @@ pub enum MenuEventResult {
     ApplyWallpaperAnim,
     ApplyFolderAccent,
     ApplyAllDesign,
+    DeleteWorkspace(String, i32),
     RestoreMinimizedClients(Vec<i64>),
     MediaAction(&'static str),
     ActivateNotif(String, String, String),
@@ -299,6 +301,7 @@ pub enum MenuEventResult {
 
 pub enum BgMessage {
     MonitorUpdate(Vec<crate::system::MonitorState>),
+    WorkspaceDeleted { monitor: String, tag: i32 },
     ClientsUpdate(Vec<ClientInfo>),
     BarStatus(String, String),
     NetworkBarStatus(BarNetworkStatus),
@@ -1633,7 +1636,7 @@ impl MenuState {
         Some(canvas)
     }
 
-    fn active_layout_connector(&self) -> String {
+    pub fn active_layout_connector(&self) -> String {
         if !self.target_connector.is_empty() {
             return self.target_connector.clone();
         }
@@ -1901,13 +1904,14 @@ impl MenuState {
                 }
                 y += inp_h + 6.0;
 
-                // Save / Clear buttons
+                // Save / Clear / Delete buttons
                 let bgap = 6.0f32;
-                let bw = ((inner_w - bgap) * 0.5).floor();
+                let bw = ((inner_w - 2.0 * bgap) / 3.0).floor();
                 let bh = 28.0f32;
-                for (bi, (lbl, act)) in [
-                    ("Save", MenuHitAction::SaveWsName),
-                    ("Clear", MenuHitAction::ClearWsName),
+                for (bi, (lbl, act, is_danger)) in [
+                    ("Save", MenuHitAction::SaveWsName, false),
+                    ("Clear", MenuHitAction::ClearWsName, false),
+                    ("Delete", MenuHitAction::DeleteWs, true),
                 ]
                 .into_iter()
                 .enumerate()
@@ -1915,21 +1919,32 @@ impl MenuState {
                     let bx = pad_x + (bi as f32) * (bw + bgap);
                     let hidx = self.hits.len();
                     let hov = self.hover_hit == Some(hidx);
-                    canvas.fill_rounded_rect(
-                        bx,
-                        y,
-                        bw,
-                        bh,
-                        7.0,
-                        if hov { theme.hover_btn } else { theme.dialog },
-                    );
+                    let bg = if is_danger {
+                        if hov {
+                            Rgba::new(191, 97, 106, 225)
+                        } else {
+                            Rgba::new(191, 97, 106, 130)
+                        }
+                    } else if hov {
+                        theme.hover_btn
+                    } else {
+                        theme.dialog
+                    };
+                    let fg = if is_danger && hov {
+                        Rgba::new(255, 255, 255, 255)
+                    } else if hov {
+                        theme.fg_main
+                    } else {
+                        theme.fg_soft
+                    };
+                    canvas.fill_rounded_rect(bx, y, bw, bh, 7.0, bg);
                     canvas.draw_text_center(
                         text,
                         lbl,
                         bx + bw * 0.5,
                         y + bh * 0.5,
                         12.0,
-                        if hov { theme.fg_main } else { theme.fg_soft },
+                        fg,
                         None,
                     );
                     self.hits.push(MenuHit {
@@ -7566,6 +7581,11 @@ impl MenuState {
                 crate::system::sync_workspace_name_to_wm(&mon, self.ws_edit_tag, "");
                 self.session_feedback = Some(format!("Workspace {} cleared", self.ws_edit_tag));
                 MenuEventResult::ApplyBarLayout
+            }
+            MenuHitAction::DeleteWs => {
+                let mon = self.active_layout_connector();
+                let tag = self.ws_edit_tag.clamp(1, 9);
+                MenuEventResult::DeleteWorkspace(mon, tag)
             }
             MenuHitAction::SaveSession => {
                 match crate::session::save_current_session() {

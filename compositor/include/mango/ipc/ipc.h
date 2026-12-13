@@ -58,6 +58,7 @@ void ipc_remove_watch_client(struct ipc_watch_client *wc);
 void ipc_cleanup(void);
 
 void ipc_notify_json_to_fd(int fd, cJSON *json);
+void ipc_notify_workspace_deleted(Monitor *m, uint32_t tag);
 void ipc_notify_monitor(Monitor *m);
 void ipc_notify_last_surface_ws_name(Monitor *m);
 void ipc_notify_focusing_client(void);
@@ -71,6 +72,7 @@ void ipc_notify_keymode(void);
 void ipc_notify_kb_layout(void);
 /* ---------- Watch mode support ---------- */
 void ipc_notify_json_to_fd(int fd, cJSON *json);
+void ipc_notify_workspace_deleted(Monitor *m, uint32_t tag);
 
 cJSON *tags_mask_to_array(uint32_t tag_mask);
 cJSON *build_tags_json(Monitor *m);

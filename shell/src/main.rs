@@ -122,6 +122,17 @@ struct AllMonitorsStream {
     monitors: Vec<MonitorState>,
 }
 
+#[derive(Deserialize)]
+struct WorkspaceDeletedPayload {
+    monitor: String,
+    tag: i32,
+}
+
+#[derive(Deserialize)]
+struct WorkspaceDeletedStream {
+    workspace_deleted: WorkspaceDeletedPayload,
+}
+
 struct BarTriggerSurface {
     layer: LayerSurface,
     pool: SlotPool,
@@ -3124,6 +3135,10 @@ impl AppState {
                 let br = self.menu.shell_config.border_radius;
                 thread::spawn(move || apply_mango_geometry_config(gi, go, br));
             }
+            MenuEventResult::DeleteWorkspace(conn, tag) => {
+                self.apply_workspace_deleted_local(&conn, tag);
+                crate::system::dispatch_delete_workspace(&conn, tag);
+            }
             MenuEventResult::RestoreMinimizedClients(ids) => {
                 self.close_menu();
                 self.restore_minimized_ids(ids);
@@ -3322,6 +3337,15 @@ impl AppState {
                             .unwrap_or("")
                             .to_string();
                         self.redraw_menu();
+                    }
+                }
+            }
+            "delete-workspace" if parts.len() >= 3 => {
+                let conn = parts[1].to_string();
+                if let Ok(tag) = parts[2].parse::<i32>() {
+                    if (1..=9).contains(&tag) {
+                        self.apply_workspace_deleted_local(&conn, tag);
+                        crate::system::dispatch_delete_workspace(&conn, tag);
                     }
                 }
             }
@@ -4688,6 +4712,30 @@ impl AppState {
         });
     }
 
+    fn apply_workspace_deleted_local(&mut self, connector: &str, tag: i32) {
+        if connector.is_empty() || !(1..=9).contains(&tag) {
+            return;
+        }
+        self.menu.shell_config.delete_workspace_name(connector, tag);
+        save_shell_config(&self.menu.shell_config);
+        if self.menu.kind == Some(MenuKind::Layout)
+            && self.menu.active_layout_connector() == connector
+        {
+            self.menu.ws_name_input = self
+                .menu
+                .shell_config
+                .workspace_name(connector, self.menu.ws_edit_tag)
+                .unwrap_or("")
+                .to_string();
+        }
+        self.menu.session_feedback = Some(format!("Workspace {tag} deleted (shifted)"));
+        self.mark_all_bars_dirty();
+        self.redraw_dirty_bars();
+        if self.menu.kind.is_some() {
+            self.redraw_menu();
+        }
+    }
+
     fn sync_cursor(&mut self, conn: &Connection, force: bool) {
         let want = self.desired_cursor();
         if force || want != self.current_cursor {
@@ -5674,6 +5722,11 @@ fn start_monitor_watcher(bg_tx: CalloopSender<BgMessage>, stop: Arc<AtomicBool>,
                     }
                     if let Ok(resp) = serde_json::from_str::<AllMonitorsStream>(trimmed) {
                         let _ = bg_tx.send(BgMessage::MonitorUpdate(resp.monitors));
+                    } else if let Ok(ev) = serde_json::from_str::<WorkspaceDeletedStream>(trimmed) {
+                        let _ = bg_tx.send(BgMessage::WorkspaceDeleted {
+                            monitor: ev.workspace_deleted.monitor,
+                            tag: ev.workspace_deleted.tag,
+                        });
                     }
                 }
             }
@@ -5737,6 +5790,9 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
                 state.sync_hot_corners();
                 state.redraw_dirty_bars();
             }
+        }
+        BgMessage::WorkspaceDeleted { monitor, tag } => {
+            state.apply_workspace_deleted_local(&monitor, tag);
         }
         BgMessage::ClientsUpdate(clients) => {
             let geom_changed = clients.iter().any(|nc| {

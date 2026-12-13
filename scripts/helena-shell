@@ -116,8 +116,17 @@ case "$cmd" in
         start_daemon
         wait_and_send "$msg"
         ;;
+    delete-workspace)
+        if [ "$#" -lt 3 ]; then
+            echo "Usage: helena-shell delete-workspace <monitor> <tag>" >&2
+            exit 2
+        fi
+        if [ -S "$SOCK" ]; then
+            send_cmd "delete-workspace $2 $3" 2>/dev/null || true
+        fi
+        ;;
     *)
-        echo "Usage: helena-shell {daemon|restart|toggle <apps|network|audio|display|fan|powerprofile|wallpaper|calendar|minimized|power|layout>|open <menu>|capture|show-desktop [monitor]|minimize [client_id]|restore-minimized [client_id]|media <play-pause|next|prev|stop>|refresh <fan|powerprofile|brightness|audio|network|media|all>|reload-theme|close|quit}" >&2
+        echo "Usage: helena-shell {daemon|restart|toggle <apps|network|audio|display|fan|powerprofile|wallpaper|calendar|minimized|power|layout>|open <menu>|capture|show-desktop [monitor]|minimize [client_id]|restore-minimized [client_id]|delete-workspace <monitor> <tag>|media <play-pause|next|prev|stop>|refresh <fan|powerprofile|brightness|audio|network|media|all>|reload-theme|close|quit}" >&2
         exit 2
         ;;
 esac

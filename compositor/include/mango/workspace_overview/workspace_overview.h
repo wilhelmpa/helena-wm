@@ -48,6 +48,7 @@ void workspace_overview_monitor_destroy(Monitor *m);
 void workspace_overview_monitor_changed(Monitor *m);
 void workspace_overview_reload(void);
 void workspace_overview_refresh_labels(Monitor *m);
+void workspace_overview_rebuild_on(Monitor *m);
 void workspace_overview_prepare_output_frame(Monitor *m);
 
 #endif

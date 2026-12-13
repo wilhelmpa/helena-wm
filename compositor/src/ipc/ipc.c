@@ -469,6 +469,42 @@ void ipc_notify_all_tags(void) {
 		free(json_str);
 }
 
+void ipc_notify_workspace_deleted(Monitor *m, uint32_t tag) {
+	if (!m || !m->wlr_output || !m->wlr_output->name || tag < 1 || tag >= 32)
+		return;
+	cJSON *payload = cJSON_CreateObject();
+	cJSON *root = cJSON_CreateObject();
+	if (!payload || !root) {
+		cJSON_Delete(payload);
+		cJSON_Delete(root);
+		return;
+	}
+	cJSON_AddStringToObject(payload, "monitor", m->wlr_output->name);
+	cJSON_AddNumberToObject(payload, "tag", (int)tag);
+	cJSON_AddItemToObject(root, "workspace_deleted", payload);
+	char *raw = cJSON_PrintUnformatted(root);
+	cJSON_Delete(root);
+	if (!raw)
+		return;
+	size_t len = strlen(raw);
+	char *msg = malloc(len + 2);
+	if (!msg) {
+		free(raw);
+		return;
+	}
+	snprintf(msg, len + 2, "%s\n", raw);
+	free(raw);
+
+	struct ipc_watch_client *wc, *tmp;
+	wl_list_for_each_safe(wc, tmp, &ipc_watch_clients, link) {
+		if (wc->type == IPC_WATCH_ALL_MONITORS) {
+			if (send(wc->fd, msg, len + 1, 0) < 0)
+				ipc_remove_watch_client(wc);
+		}
+	}
+	free(msg);
+}
+
 void printstatus(enum ipc_watch_type type) {
 	wl_signal_emit(&server.print_status_signal, &type);
 }

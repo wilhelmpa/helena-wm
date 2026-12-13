@@ -1,4 +1,5 @@
 #include "mango/workspace_overview/workspace_overview_internal.h"
+#include "mango/dispatch/bind.h"
 #include "mango/manage/drag_drop.h"
 
 static bool wsov_handle_key_impl(uint32_t sym) {
@@ -34,6 +35,14 @@ static bool wsov_handle_key_impl(uint32_t sym) {
 	case XKB_KEY_j:
 		if (!wsov.closing)
 			wsov_select_direction(0, 1);
+		return true;
+	case XKB_KEY_Delete:
+	case XKB_KEY_BackSpace:
+		if (!wsov.closing && wsov.mon && wsov.target_tag >= 1) {
+			Monitor *target_mon = wsov.mon;
+			uint32_t target_tag = wsov.target_tag;
+			delete_workspace_on_monitor(target_mon, target_tag, true);
+		}
 		return true;
 	default:
 		return false;
@@ -160,6 +169,13 @@ wsov_handle_button_impl(const struct wlr_pointer_button_event *event) {
 		if (event->button == BTN_RIGHT && item && !item->is_snapshot &&
 			item->client) {
 			pending_kill_client(item->client);
+			return true;
+		}
+		if (event->button == BTN_MIDDLE && cell && cell->tag >= 1) {
+			Monitor *target_mon = wsov.mon;
+			uint32_t target_tag = cell->tag;
+			wsov.target_tag = target_tag;
+			delete_workspace_on_monitor(target_mon, target_tag, true);
 			return true;
 		}
 		if (event->button != BTN_LEFT)

@@ -412,6 +412,18 @@ void workspace_overview_refresh_labels(Monitor *m) {
 	wsov_leave_state(previous);
 }
 
+void workspace_overview_rebuild_on(Monitor *m) {
+	if (!workspace_overview_is_active_on(m))
+		return;
+	struct wsov_state *previous = wsov_enter_state(m);
+	if (wsov.target_tag > (uint32_t)config.tag_num || wsov.target_tag < 1)
+		wsov.target_tag = get_mon_curtag(m);
+	wsov_rebuild();
+	if (workspace_overview_is_active_on(m))
+		wlr_output_schedule_frame(m->wlr_output);
+	wsov_leave_state(previous);
+}
+
 bool wsov_open(Monitor *m, WorkspaceOverviewLayout layout) {
 	if (!m || m->workspace_overview || m->isoverview)
 		return false;
