@@ -4774,9 +4774,9 @@ mod tests {
         use super::ShellConfig;
         let mut cfg = ShellConfig::default();
         cfg.set_workspace_name("DP-3", 1, "Main");
-        cfg.set_workspace_name("DP-3", 2, "M5");
-        cfg.set_workspace_name("DP-3", 3, "Privat");
-        cfg.set_workspace_name("DP-3", 4, "Praxis");
+        cfg.set_workspace_name("DP-3", 2, "Web");
+        cfg.set_workspace_name("DP-3", 3, "Docs");
+        cfg.set_workspace_name("DP-3", 4, "Code");
         cfg.set_workspace_name("DP-3", 6, "Mail");
         cfg.set_workspace_name("DP-3", 9, "Media");
         cfg.set_workspace_name("DP-2", 3, "KeepMe");
@@ -4784,8 +4784,8 @@ mod tests {
         cfg.delete_workspace_name("DP-3", 3);
 
         assert_eq!(cfg.workspace_name("DP-3", 1), Some("Main"));
-        assert_eq!(cfg.workspace_name("DP-3", 2), Some("M5"));
-        assert_eq!(cfg.workspace_name("DP-3", 3), Some("Praxis"));
+        assert_eq!(cfg.workspace_name("DP-3", 2), Some("Web"));
+        assert_eq!(cfg.workspace_name("DP-3", 3), Some("Code"));
         assert_eq!(cfg.workspace_name("DP-3", 4), None);
         assert_eq!(cfg.workspace_name("DP-3", 5), Some("Mail"));
         assert_eq!(cfg.workspace_name("DP-3", 8), Some("Media"));
