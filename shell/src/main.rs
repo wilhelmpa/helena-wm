@@ -466,12 +466,15 @@ impl AppState {
 
     fn request_status_refresh(&self, target: &str) {
         let list: &[&str] = if target == "all" {
-            &["fan", "powerprofile", "brightness", "audio", "network", "media"]
+            &["fan", "powerprofile", "brightness", "audio", "network", "media", "btrfs"]
         } else {
             &[target]
         };
         for &t in list {
-            if !matches!(t, "fan" | "powerprofile" | "brightness" | "audio" | "network" | "media") {
+            if !matches!(
+                t,
+                "fan" | "powerprofile" | "brightness" | "audio" | "network" | "media" | "updates" | "btrfs"
+            ) {
                 continue;
             }
             {
@@ -500,6 +503,22 @@ impl AppState {
                         set.remove(&key);
                     }
                     let _ = tx.send(BgMessage::NetworkBarStatus(net));
+                    return;
+                }
+                if key == "updates" {
+                    let st = crate::system::check_system_updates(true);
+                    if let Ok(mut set) = inflight.lock() {
+                        set.remove(&key);
+                    }
+                    let _ = tx.send(BgMessage::UpdatesLoaded(st));
+                    return;
+                }
+                if key == "btrfs" {
+                    let st = crate::system::read_btrfs_state("", false);
+                    if let Ok(mut set) = inflight.lock() {
+                        set.remove(&key);
+                    }
+                    let _ = tx.send(BgMessage::BtrfsLoaded(st));
                     return;
                 }
                 let val = match key.as_str() {
@@ -5100,6 +5119,15 @@ impl PointerHandler for AppState {
                                                         PillAction::PowerProfile if left => {
                                                             self.schedule_delayed_refresh("powerprofile");
                                                         }
+                                                        PillAction::Updates if right => {
+                                                            self.status.updates_checking = true;
+                                                            self.mark_all_bars_dirty();
+                                                            self.redraw_dirty_bars();
+                                                            self.request_status_refresh("updates");
+                                                        }
+                                                        PillAction::Btrfs if right => {
+                                                            self.request_status_refresh("btrfs");
+                                                        }
                                                         _ => {}
                                                     }
                                                 }
@@ -6149,6 +6177,61 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
         BgMessage::RestoreCursorPos(cx, cy) => {
             state.warp_cursor_to(cx, cy);
         }
+        BgMessage::UpdatesLoaded(st) => {
+            state.status.updates_count = st.updates.len();
+            state.status.updates_checking = false;
+            state.menu.updates_state = st;
+            state.mark_all_bars_dirty();
+            state.redraw_dirty_bars();
+            if state.menu.kind == Some(MenuKind::Updates) {
+                state.redraw_menu();
+            }
+        }
+        BgMessage::AutoUpdateToggled(res) => {
+            state.menu.updates_busy = false;
+            match res {
+                Ok(enabled) => {
+                    state.menu.updates_state.auto_update_enabled = enabled;
+                    state.menu.updates_state.feedback = Some(if enabled {
+                        "Automatic updates enabled".into()
+                    } else {
+                        "Automatic updates disabled".into()
+                    });
+                }
+                Err(err) => {
+                    state.menu.updates_state.feedback = Some(err);
+                }
+            }
+            if state.menu.kind == Some(MenuKind::Updates) {
+                state.redraw_menu();
+            }
+        }
+        BgMessage::BtrfsLoaded(st) => {
+            state.status.has_btrfs = st.present;
+            state.status.btrfs_label = st.usage.short_label.clone();
+            state.menu.hw_caps.has_btrfs = st.present;
+            state.menu.btrfs_state = st;
+            state.mark_all_bars_dirty();
+            state.redraw_dirty_bars();
+            if state.menu.kind == Some(MenuKind::Btrfs) {
+                state.redraw_menu();
+            }
+        }
+        BgMessage::BtrfsActionDone(res, mut st) => {
+            match res {
+                Ok(msg) => st.feedback = Some(msg),
+                Err(err) => st.feedback = Some(err),
+            }
+            state.status.has_btrfs = st.present;
+            state.status.btrfs_label = st.usage.short_label.clone();
+            state.menu.hw_caps.has_btrfs = st.present;
+            state.menu.btrfs_state = st;
+            state.mark_all_bars_dirty();
+            state.redraw_dirty_bars();
+            if state.menu.kind == Some(MenuKind::Btrfs) {
+                state.redraw_menu();
+            }
+        }
     }
 }
 
@@ -6213,6 +6296,7 @@ fn main() {
     init_status.has_brightness = hw_caps.has_brightness;
     init_status.has_power_profiles = hw_caps.has_power_profiles;
     init_status.has_fan = hw_caps.has_fan();
+    init_status.has_btrfs = hw_caps.has_btrfs;
 
     let init_today = chrono::Local::now().date_naive();
     let init_cal_keys = crate::system::load_cal_notified_keys(init_today);
@@ -6501,6 +6585,12 @@ fn main() {
             }
             if sec_ticks % 30 == 0 {
                 state.request_status_refresh("brightness");
+            }
+            if sec_ticks % 60 == 0 && state.status.has_btrfs {
+                state.request_status_refresh("btrfs");
+            }
+            if sec_ticks == 8 || sec_ticks % 1800 == 0 {
+                state.request_status_refresh("updates");
             }
         }
 

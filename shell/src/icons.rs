@@ -68,6 +68,8 @@ pub enum UiIcon {
     MediaPlay,
     MediaPause,
     MediaNext,
+    Updates,
+    Btrfs,
 }
 
 #[derive(Clone)]
@@ -944,6 +946,54 @@ pub fn draw_icon(canvas: &mut Canvas, icon: UiIcon, cx: f32, cy: f32, size: f32,
             bar.move_to(bx0, by0);
             bar.line_to(bx1, by1);
             stroke_path(bar, pm);
+        }
+        UiIcon::Updates => {
+            let mut arrow = PathBuilder::new();
+            let (ax0, ay0) = pt(12.0, 4.0);
+            let (ax1, ay1) = pt(12.0, 15.0);
+            arrow.move_to(ax0, ay0);
+            arrow.line_to(ax1, ay1);
+            let (c0x, c0y) = pt(7.8, 11.2);
+            let (c1x, c1y) = pt(12.0, 15.4);
+            let (c2x, c2y) = pt(16.2, 11.2);
+            arrow.move_to(c0x, c0y);
+            arrow.line_to(c1x, c1y);
+            arrow.line_to(c2x, c2y);
+            stroke_path(arrow, pm);
+
+            let mut tray = PathBuilder::new();
+            let (t0x, t0y) = pt(4.5, 15.5);
+            let (t1x, t1y) = pt(4.5, 19.2);
+            let (t2x, t2y) = pt(19.5, 19.2);
+            let (t3x, t3y) = pt(19.5, 15.5);
+            tray.move_to(t0x, t0y);
+            tray.line_to(t1x, t1y);
+            tray.line_to(t2x, t2y);
+            tray.line_to(t3x, t3y);
+            stroke_path(tray, pm);
+        }
+        UiIcon::Btrfs => {
+            if let Some(top) = rounded_rect_24(ox, oy, unit, 4.5, 4.0, 15.0, 4.8, 2.4) {
+                pm.stroke_path(&top, &paint, &stroke, Transform::identity(), None);
+            }
+            for row_y in [12.8f32, 18.2f32] {
+                let mut band = PathBuilder::new();
+                let (x0, y0) = pt(4.5, row_y - 1.2);
+                let (x1, y1) = pt(12.0, row_y + 1.0);
+                let (x2, y2) = pt(19.5, row_y - 1.2);
+                band.move_to(x0, y0);
+                band.line_to(x1, y1);
+                band.line_to(x2, y2);
+                stroke_path(band, pm);
+            }
+            for rx in [4.5f32, 19.5f32] {
+                let mut side = PathBuilder::new();
+                let (x0, y0) = pt(rx, 6.4);
+                let (x1, y1) = pt(rx, 17.2);
+                side.move_to(x0, y0);
+                side.line_to(x1, y1);
+                stroke_path(side, pm);
+            }
         }
     }
 }

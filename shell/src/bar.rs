@@ -45,6 +45,8 @@ pub enum PillAction {
     Network,
     Wallpaper,
     Audio,
+    Updates,
+    Btrfs,
     MediaPrev,
     MediaPlayPause,
     MediaNext,
@@ -74,6 +76,10 @@ pub struct BarSharedStatus {
     pub has_brightness: bool,
     pub has_power_profiles: bool,
     pub has_fan: bool,
+    pub has_btrfs: bool,
+    pub btrfs_label: String,
+    pub updates_count: usize,
+    pub updates_checking: bool,
     pub recording_secs: Option<u64>,
 }
 
@@ -93,6 +99,10 @@ impl Default for BarSharedStatus {
             has_brightness: true,
             has_power_profiles: true,
             has_fan: true,
+            has_btrfs: true,
+            btrfs_label: String::new(),
+            updates_count: 0,
+            updates_checking: false,
             recording_secs: None,
         }
     }
@@ -333,6 +343,46 @@ fn build_status_pills<'a>(
             theme.dialog,
             theme.fg_main,
             PillAction::Menu("fan".into()),
+        ));
+    }
+    if widgets.show_btrfs && status.has_btrfs {
+        let btrfs_lbl = if status.btrfs_label.is_empty() {
+            "Btrfs"
+        } else {
+            status.btrfs_label.as_str()
+        };
+        specs.push(make_spec(
+            text,
+            UiIcon::Btrfs,
+            Cow::Borrowed(btrfs_lbl),
+            widgets.label_btrfs,
+            theme.dialog,
+            theme.fg_main,
+            PillAction::Btrfs,
+        ));
+    }
+    if widgets.show_updates {
+        let show_cnt = widgets.label_updates || status.updates_count > 0;
+        let upd_lbl = if status.updates_checking && status.updates_count == 0 {
+            "…".to_string()
+        } else if status.updates_count > 0 {
+            status.updates_count.to_string()
+        } else {
+            "0".to_string()
+        };
+        let (upd_bg, upd_fg) = if status.updates_count > 0 {
+            (theme.active_bg, theme.fg_dark)
+        } else {
+            (theme.dialog, theme.fg_main)
+        };
+        specs.push(make_spec(
+            text,
+            UiIcon::Updates,
+            Cow::Owned(upd_lbl),
+            show_cnt,
+            upd_bg,
+            upd_fg,
+            PillAction::Updates,
         ));
     }
     if let Some(secs) = status.recording_secs {
@@ -2050,6 +2100,16 @@ pub fn handle_bar_click(connector: &str, action: &PillAction, right_click: bool)
                 spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
             }
         }
+        PillAction::Updates => {
+            if !right_click {
+                return Some("updates".into());
+            }
+        }
+        PillAction::Btrfs => {
+            if !right_click {
+                return Some("btrfs".into());
+            }
+        }
     }
     None
 }
@@ -2176,7 +2236,7 @@ mod tests {
 
         // Default: all shown, all labels hidden
         let specs = build_status_pills(&status, &BarWidgetsConfig::default(), &theme, &mut text, 28.0, 7.0, 29.0, None);
-        assert_eq!(specs.len(), 8);
+        assert_eq!(specs.len(), 10);
         assert!(specs.iter().all(|s| s.label.is_empty()));
 
         // Enable label on audio + hide fan & wallpaper
@@ -2185,7 +2245,7 @@ mod tests {
         custom.show_fan = false;
         custom.show_wallpaper = false;
         let specs2 = build_status_pills(&status, &custom, &theme, &mut text, 28.0, 7.0, 29.0, None);
-        assert_eq!(specs2.len(), 6);
+        assert_eq!(specs2.len(), 8);
         let aud = specs2.iter().find(|s| s.action == PillAction::Audio).unwrap();
         assert_eq!(aud.label, "60%");
     }
@@ -2196,6 +2256,7 @@ mod tests {
         status.has_brightness = false;
         status.has_power_profiles = false;
         status.has_fan = false;
+        status.has_btrfs = false;
         status.night_light_enabled = false;
         let theme = Theme::default();
         let mut text = TextEngine::new();
@@ -2204,6 +2265,7 @@ mod tests {
         assert!(!specs.iter().any(|s| s.action == PillAction::Brightness));
         assert!(!specs.iter().any(|s| s.action == PillAction::PowerProfile));
         assert!(!specs.iter().any(|s| s.action == PillAction::Menu("fan".into())));
+        assert!(!specs.iter().any(|s| s.action == PillAction::Btrfs));
 
         // Even without hardware brightness control, enabling Night Light keeps Display accessible.
         status.night_light_enabled = true;

@@ -3,20 +3,24 @@ use crate::icons::{draw_icon, IconResolver, UiIcon};
 use crate::render::{Canvas, TextEngine};
 use crate::system::{
     active_wallpaper_dir_display, apply_fan_mode, apply_mango_monitor_rule, build_tinted_svg,
-    connect_network_device, connect_wifi, copy_to_clipboard, detect_hardware_capabilities,
+    check_system_updates, connect_network_device, connect_wifi, copy_to_clipboard,
+    create_btrfs_snapshot, delete_btrfs_snapshot, detect_hardware_capabilities,
     disconnect_network_device, dismiss_all_mako, eval_math_expr, fetch_and_parse_calendars,
     find_svg_source_for_wallpaper, fuzzy_subsequence, get_all_monitors, get_current_wallpaper,
-    get_default_sink_info, get_power_profile, is_dnd_enabled, launch_app, list_audio_sinks,
-    list_audio_streams, list_drm_modes, list_mako_history, list_mango_layouts,
-    list_minimized_clients, list_wallpapers, load_desktop_apps, load_shell_config,
-    load_svg_tint_state, mmsg_dispatch, preferred_primary_monitor_from_config,
-    read_clipboard_text, read_fan_state, read_monitor_rule_from_conf, read_network_state,
-    save_calendar_urls, save_shell_config, save_svg_tint_state, script_path, search_user_files,
-    set_custom_wallpaper_dir, set_power_profile, set_stream_volume, set_wallpaper_theme_enabled,
-    set_wifi_enabled, spawn_detached, toggle_dnd, toggle_stream_mute, AppEntry, AudioSink,
-    AudioStream, BarEdge, BarNetworkStatus, BarStyle, CalendarEvent, ClientInfo, DockIconStyle,
-    FileHit, HardwareCapabilities, K12FanState, LayoutOption, MediaStatus, MonitorState,
-    NetworkKind, NetworkState, NotifItem, ShellConfig, SvgTintState, ThumbRgba, WallpaperItem,
+    get_default_sink_info, get_power_profile, is_auto_update_enabled, is_dnd_enabled, launch_app,
+    launch_btrfs_maintenance_terminal, launch_btrfs_restore_terminal,
+    launch_system_upgrade_terminal, list_audio_sinks, list_audio_streams, list_drm_modes,
+    list_mako_history, list_mango_layouts, list_minimized_clients, list_wallpapers,
+    load_desktop_apps, load_shell_config, load_svg_tint_state, mmsg_dispatch,
+    preferred_primary_monitor_from_config, read_btrfs_state, read_clipboard_text, read_fan_state,
+    read_monitor_rule_from_conf, read_network_state, save_calendar_urls, save_shell_config,
+    save_svg_tint_state, script_path, search_user_files, set_custom_wallpaper_dir,
+    set_power_profile, set_stream_volume, set_wallpaper_theme_enabled, set_wifi_enabled,
+    spawn_detached, toggle_auto_update, toggle_dnd, toggle_stream_mute, AppEntry, AudioSink,
+    AudioStream, BarEdge, BarNetworkStatus, BarStyle, BtrfsState, CalendarEvent, ClientInfo,
+    DockIconStyle, FileHit, HardwareCapabilities, K12FanState, LayoutOption, MediaStatus,
+    MonitorState, NetworkKind, NetworkState, NotifItem, ShellConfig, SvgTintState, ThumbRgba,
+    UpdatesState, WallpaperItem,
 };
 use crate::theme::{hls_to_rgba, MenuBlurBackdrop, Rgba, Theme};
 use calloop::channel::Sender;
@@ -65,6 +69,8 @@ pub enum MenuKind {
     DockContext,
     Display,
     DesktopContext,
+    Updates,
+    Btrfs,
 }
 
 impl MenuKind {
@@ -83,6 +89,8 @@ impl MenuKind {
             "dock-context" => Some(Self::DockContext),
             "display" => Some(Self::Display),
             "desktop-context" => Some(Self::DesktopContext),
+            "updates" => Some(Self::Updates),
+            "btrfs" => Some(Self::Btrfs),
             _ => None,
         }
     }
@@ -98,7 +106,9 @@ impl MenuKind {
             | Self::Network
             | Self::PowerProfile
             | Self::Power
-            | Self::Display => MenuAnchor::Right,
+            | Self::Display
+            | Self::Updates
+            | Self::Btrfs => MenuAnchor::Right,
         }
     }
 
@@ -117,6 +127,8 @@ impl MenuKind {
             Self::DockContext => 256,
             Self::Display => 348,
             Self::DesktopContext => 236,
+            Self::Updates => 364,
+            Self::Btrfs => 380,
         }
     }
 }
@@ -168,6 +180,15 @@ pub enum MenuHitAction {
     ConnectEthernet(String),
     OpenNetworkSettings,
     SetFanMode(String),
+    RefreshUpdates,
+    RunSystemUpgrade,
+    ToggleAutoUpdate,
+    SelectBtrfsConfig(String),
+    RefreshBtrfs(bool),
+    CreateBtrfsSnapshot,
+    DeleteBtrfsSnapshot(u32),
+    RestoreBtrfsSnapshot(u32),
+    RunBtrfsMaintenance(&'static str),
     ToggleWidgetVisible(&'static str),
     ToggleWidgetLabel(&'static str),
     SetAllWidgetsVisible,
@@ -318,6 +339,10 @@ pub enum BgMessage {
     FanChanged,
     RedrawMenu,
     RestoreCursorPos(f64, f64),
+    UpdatesLoaded(UpdatesState),
+    AutoUpdateToggled(Result<bool, String>),
+    BtrfsLoaded(BtrfsState),
+    BtrfsActionDone(Result<String, String>, BtrfsState),
 }
 
 enum ContextRow {
@@ -376,6 +401,10 @@ pub struct MenuState {
     pub network_status_msg: Option<String>,
     pub net_pw_ssid: Option<String>,
     pub net_pw_input: String,
+
+    pub updates_state: UpdatesState,
+    pub updates_busy: bool,
+    pub btrfs_state: BtrfsState,
 
     pub brightness_pct: u8,
     pub brightness_slider: Option<SliderRect>,
@@ -513,6 +542,9 @@ impl MenuState {
             network_status_msg: None,
             net_pw_ssid: None,
             net_pw_input: String::new(),
+            updates_state: UpdatesState::default(),
+            updates_busy: false,
+            btrfs_state: BtrfsState::default(),
             brightness_pct: 80,
             brightness_slider: None,
             brightness_dragging: false,
@@ -752,6 +784,30 @@ impl MenuState {
             }
             MenuKind::Minimized => {
                 self.minimized = list_minimized_clients();
+            }
+            MenuKind::Updates => {
+                let (sup, en) = is_auto_update_enabled();
+                self.updates_state.auto_update_supported = sup;
+                self.updates_state.auto_update_enabled = en;
+                self.updates_state.feedback = None;
+                if !self.updates_state.checking {
+                    self.updates_state.checking = true;
+                    let tx = bg_tx.clone();
+                    thread::spawn(move || {
+                        let st = check_system_updates(false);
+                        let _ = tx.send(BgMessage::UpdatesLoaded(st));
+                    });
+                }
+            }
+            MenuKind::Btrfs => {
+                self.btrfs_state.loading = true;
+                self.btrfs_state.feedback = None;
+                let active_cfg = self.btrfs_state.active_config.clone();
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let st = read_btrfs_state(&active_cfg, false);
+                    let _ = tx.send(BgMessage::BtrfsLoaded(st));
+                });
             }
             MenuKind::Wallpaper => {
                 self.hw_caps = detect_hardware_capabilities();
@@ -1019,6 +1075,8 @@ impl MenuState {
             Some(MenuKind::DockContext) => 5,
             Some(MenuKind::Display) => 4,
             Some(MenuKind::DesktopContext) => 6,
+            Some(MenuKind::Updates) => self.updates_state.updates.len(),
+            Some(MenuKind::Btrfs) => self.btrfs_state.snapshots.len(),
             None => 0,
         }
     }
@@ -1081,6 +1139,8 @@ impl MenuState {
             MenuKind::DockContext => self.render_dock_context(w, scale, theme, text),
             MenuKind::Display => self.render_display(w, scale, theme, text),
             MenuKind::DesktopContext => self.render_desktop_context(w, scale, theme, text),
+            MenuKind::Updates => self.render_updates(w, scale, theme, text),
+            MenuKind::Btrfs => self.render_btrfs(w, scale, theme, text),
         }?;
         let card_r = self.shell_config.border_radius.min(24) as f32;
         if self.shell_config.blur_enabled && self.blur_backdrop.is_some() {
@@ -4429,6 +4489,499 @@ impl MenuState {
         Some(canvas)
     }
 
+    fn render_updates(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
+        let pad_x = 12.0f32;
+        let pad_y = 12.0f32;
+        let inner_w = w - 2.0 * pad_x;
+        let hdr_h = 28.0f32;
+        let auto_h = 42.0f32;
+        let info_txt = self
+            .updates_state
+            .feedback
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if self.updates_state.checking {
+                    format!("Checking {} repositories...", self.updates_state.backend)
+                } else if self.updates_state.last_checked.is_empty() {
+                    format!("Backend: {}", self.updates_state.backend)
+                } else {
+                    format!(
+                        "{} · Checked at {}",
+                        self.updates_state.backend, self.updates_state.last_checked
+                    )
+                }
+            });
+        let banner_h = 20.0f32;
+        let list_hdr_h = 22.0f32;
+        let row_h = 30.0f32;
+        let row_gap = 2.0f32;
+        let step = row_h + row_gap;
+        let list_h = if self.updates_state.updates.is_empty() {
+            38.0
+        } else {
+            (self.updates_state.updates.len() as f32) * step - row_gap
+        };
+        let view_h = list_h.min(7.0 * step - row_gap);
+        let footer_h = 40.0f32;
+        let total_h = (pad_y + hdr_h + 8.0 + auto_h + banner_h + 6.0 + list_hdr_h + view_h + footer_h + pad_y).ceil() as u32;
+
+        self.card_height = total_h;
+        self.max_scroll = (list_h - view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+
+        let mut canvas = Canvas::new(w as u32, total_h, scale)?;
+        self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
+
+        // Header
+        draw_icon(&mut canvas, UiIcon::Updates, pad_x + 12.0, pad_y + hdr_h * 0.5, 14.5, theme.fg_main);
+        canvas.draw_text_left(text, "System Updates", pad_x + 28.0, pad_y + hdr_h * 0.5, 13.0, theme.fg_main, None);
+
+        let ref_w = 26.0f32;
+        let btn_h = 26.0f32;
+        let ref_x = w - pad_x - ref_w;
+        let r_idx = self.hits.len();
+        let r_hov = self.hover_hit == Some(r_idx);
+        canvas.fill_rounded_rect(ref_x, pad_y + 1.0, ref_w, btn_h, 7.0, if r_hov { theme.hover_btn } else { theme.popover });
+        draw_icon(&mut canvas, UiIcon::Refresh, ref_x + ref_w * 0.5, pad_y + 1.0 + btn_h * 0.5, 12.5, theme.fg_soft);
+        self.hits.push(MenuHit {
+            x: ref_x,
+            y: pad_y + 1.0,
+            w: ref_w,
+            h: btn_h,
+            list_idx: None,
+            action: MenuHitAction::RefreshUpdates,
+        });
+
+        let cnt = self.updates_state.updates.len();
+        let badge_txt = if cnt > 0 { format!("{cnt} pending") } else { "Up to date".into() };
+        let bw = text.measure_width(&badge_txt, 10.5) + 14.0;
+        let bx = ref_x - 6.0 - bw;
+        let b_bg = if cnt > 0 { theme.active_bg } else { theme.popover };
+        let b_fg = if cnt > 0 { theme.fg_dark } else { theme.fg_soft };
+        canvas.fill_rounded_rect(bx, pad_y + 3.0, bw, 22.0, 6.0, b_bg);
+        canvas.draw_text_center(text, &badge_txt, bx + bw * 0.5, pad_y + 14.0, 10.5, b_fg, None);
+
+        let mut y = pad_y + hdr_h + 8.0;
+
+        // Auto-Update card
+        canvas.fill_rounded_rect(pad_x, y, inner_w, auto_h, 9.0, theme.dialog);
+        if self.shell_config.inner_border {
+            canvas.stroke_rounded_rect(pad_x, y, inner_w, auto_h, 9.0, 1.0, theme.border);
+        }
+        canvas.draw_text_left(text, "Automatic Updates", pad_x + 12.0, y + 14.0, 12.0, theme.fg_main, None);
+        let auto_sub = if self.updates_state.auto_update_supported {
+            "Unattended background upgrades"
+        } else {
+            "Timer plugin not installed"
+        };
+        canvas.draw_text_left(text, auto_sub, pad_x + 12.0, y + 30.0, 10.5, theme.fg_muted, Some(inner_w - 110.0));
+
+        if self.updates_state.auto_update_supported {
+            let tw = 74.0f32;
+            let th = 24.0f32;
+            let tx = pad_x + inner_w - 8.0 - tw;
+            let ty = y + (auto_h - th) * 0.5;
+            let t_idx = self.hits.len();
+            let t_hov = self.hover_hit == Some(t_idx);
+            let on = self.updates_state.auto_update_enabled;
+            let t_bg = if self.updates_busy {
+                theme.popover
+            } else if on {
+                theme.active_bg
+            } else if t_hov {
+                theme.hover_btn
+            } else {
+                theme.popover
+            };
+            let t_fg = if on && !self.updates_busy { theme.fg_dark } else { theme.fg_soft };
+            canvas.fill_rounded_rect(tx, ty, tw, th, 6.0, t_bg);
+            canvas.draw_text_center(
+                text,
+                if self.updates_busy { "..." } else if on { "Enabled" } else { "Off" },
+                tx + tw * 0.5,
+                ty + th * 0.5,
+                11.0,
+                t_fg,
+                None,
+            );
+            self.hits.push(MenuHit {
+                x: tx,
+                y: ty,
+                w: tw,
+                h: th,
+                list_idx: None,
+                action: MenuHitAction::ToggleAutoUpdate,
+            });
+        }
+        y += auto_h + 6.0;
+
+        // Status / feedback line
+        let info_col = if self.updates_state.feedback.is_some() {
+            theme.alert_fg
+        } else {
+            theme.fg_muted
+        };
+        canvas.draw_text_left(text, &info_txt, pad_x + 4.0, y + 8.0, 10.5, info_col, Some(inner_w - 8.0));
+        y += banner_h;
+        canvas.fill_rect(pad_x + 4.0, y, inner_w - 8.0, 1.0, theme.sep);
+        y += 6.0;
+
+        canvas.draw_text_left(text, "Pending Packages", pad_x + 4.0, y + 9.0, 11.0, theme.fg_muted, None);
+        let view_top = y + list_hdr_h;
+        self.scroll_view_top = view_top;
+        self.scroll_view_h = view_h;
+        let item_w = inner_w - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
+
+        let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
+        if self.updates_state.updates.is_empty() {
+            let msg = if self.updates_state.checking {
+                "Checking repositories..."
+            } else {
+                "No pending updates"
+            };
+            view.draw_text_left(text, msg, pad_x + 6.0, 18.0, 12.0, theme.fg_muted, None);
+        } else {
+            for (i, pkg) in self.updates_state.updates.iter().enumerate() {
+                let ry = (i as f32) * step - self.scroll_y;
+                if ry + row_h <= 0.0 || ry >= view_h {
+                    continue;
+                }
+                if i % 2 == 0 {
+                    view.fill_rounded_rect(pad_x, ry, item_w, row_h, 6.0, theme.dialog);
+                }
+                let ver_src = format!("{} · {}", pkg.version, pkg.source);
+                let vw = text.measure_width(&ver_src, 10.5).min(150.0);
+                view.draw_text_left(
+                    text,
+                    &pkg.name,
+                    pad_x + 10.0,
+                    ry + row_h * 0.5,
+                    12.0,
+                    theme.fg_main,
+                    Some((item_w - vw - 26.0).max(60.0)),
+                );
+                view.draw_text_right(text, &ver_src, pad_x + item_w - 10.0, ry + row_h * 0.5, 10.5, theme.fg_muted);
+            }
+        }
+        canvas.blit_canvas(0.0, view_top, &view);
+        self.draw_scrollbar(&mut canvas, w, view_top, view_h, list_h, theme);
+
+        // Footer: Update All button
+        let foot_y = view_top + view_h + 6.0;
+        canvas.fill_rect(pad_x + 4.0, foot_y, inner_w - 8.0, 1.0, theme.sep);
+        let btn_y = foot_y + 7.0;
+        let btn_h = 28.0f32;
+        let u_idx = self.hits.len();
+        let u_hov = self.hover_hit == Some(u_idx);
+        let u_bg = if cnt > 0 && !u_hov {
+            theme.active_bg
+        } else if u_hov {
+            theme.hover_btn
+        } else {
+            theme.dialog
+        };
+        let u_fg = if cnt > 0 && !u_hov { theme.fg_dark } else { theme.fg_main };
+        let u_lbl = if self.hw_caps.has_btrfs {
+            "Update All (Btrfs Snapshot + Upgrade)"
+        } else {
+            "Update All Packages"
+        };
+        canvas.fill_rounded_rect(pad_x, btn_y, inner_w, btn_h, 7.0, u_bg);
+        canvas.draw_text_center(text, u_lbl, pad_x + inner_w * 0.5, btn_y + btn_h * 0.5, 11.5, u_fg, None);
+        self.hits.push(MenuHit {
+            x: pad_x,
+            y: btn_y,
+            w: inner_w,
+            h: btn_h,
+            list_idx: None,
+            action: MenuHitAction::RunSystemUpgrade,
+        });
+        Some(canvas)
+    }
+
+    fn render_btrfs(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
+        let pad_x = 12.0f32;
+        let pad_y = 12.0f32;
+        let inner_w = w - 2.0 * pad_x;
+        let hdr_h = 28.0f32;
+        let usage_h = 44.0f32;
+        let cfg_h = if self.btrfs_state.configs.is_empty() { 0.0 } else { 32.0 };
+        let act_h = 34.0f32;
+        let banner_h = if self.btrfs_state.loading || self.btrfs_state.feedback.is_some() { 20.0 } else { 0.0 };
+        let list_hdr_h = 22.0f32;
+        let row_h = 38.0f32;
+        let row_gap = 3.0f32;
+        let step = row_h + row_gap;
+        let list_h = if self.btrfs_state.needs_auth {
+            76.0
+        } else if self.btrfs_state.snapshots.is_empty() {
+            38.0
+        } else {
+            (self.btrfs_state.snapshots.len() as f32) * step - row_gap
+        };
+        let view_h = list_h.min(6.0 * step - row_gap);
+        let total_h = (pad_y + hdr_h + 8.0 + usage_h + 6.0 + cfg_h + act_h + banner_h + 8.0 + list_hdr_h + view_h + pad_y).ceil() as u32;
+
+        self.card_height = total_h;
+        self.max_scroll = (list_h - view_h).max(0.0);
+        self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
+
+        let mut canvas = Canvas::new(w as u32, total_h, scale)?;
+        self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
+
+        // Header
+        draw_icon(&mut canvas, UiIcon::Btrfs, pad_x + 12.0, pad_y + hdr_h * 0.5, 14.5, theme.fg_main);
+        canvas.draw_text_left(text, "Btrfs & Snapshots", pad_x + 28.0, pad_y + hdr_h * 0.5, 13.0, theme.fg_main, None);
+
+        let ref_w = 26.0f32;
+        let btn_h = 26.0f32;
+        let ref_x = w - pad_x - ref_w;
+        let r_idx = self.hits.len();
+        let r_hov = self.hover_hit == Some(r_idx);
+        canvas.fill_rounded_rect(ref_x, pad_y + 1.0, ref_w, btn_h, 7.0, if r_hov { theme.hover_btn } else { theme.popover });
+        draw_icon(&mut canvas, UiIcon::Refresh, ref_x + ref_w * 0.5, pad_y + 1.0 + btn_h * 0.5, 12.5, theme.fg_soft);
+        self.hits.push(MenuHit {
+            x: ref_x,
+            y: pad_y + 1.0,
+            w: ref_w,
+            h: btn_h,
+            list_idx: None,
+            action: MenuHitAction::RefreshBtrfs(false),
+        });
+
+        let mut y = pad_y + hdr_h + 8.0;
+
+        // Usage summary card
+        canvas.fill_rounded_rect(pad_x, y, inner_w, usage_h, 9.0, theme.dialog);
+        if self.shell_config.inner_border {
+            canvas.stroke_rounded_rect(pad_x, y, inner_w, usage_h, 9.0, 1.0, theme.border);
+        }
+        let u = &self.btrfs_state.usage;
+        let data_str = if u.data_used.is_empty() {
+            "Data: —".to_string()
+        } else {
+            format!("Data: {} / {}", u.data_used, u.data_total)
+        };
+        let meta_str = if u.meta_used.is_empty() {
+            "Metadata: —".to_string()
+        } else {
+            format!("Metadata: {} / {}", u.meta_used, u.meta_total)
+        };
+        canvas.draw_text_left(text, &data_str, pad_x + 12.0, y + 14.0, 11.5, theme.fg_main, Some(inner_w - 24.0));
+        canvas.draw_text_left(text, &meta_str, pad_x + 12.0, y + 30.0, 10.5, theme.fg_muted, Some(inner_w - 24.0));
+        y += usage_h + 6.0;
+
+        // Snapper config tabs
+        if cfg_h > 0.0 {
+            let n = self.btrfs_state.configs.len();
+            let cgap = 6.0f32;
+            let cw = ((inner_w - ((n.saturating_sub(1)) as f32) * cgap) / (n.max(1) as f32)).floor();
+            let ch = 26.0f32;
+            for (ci, cfg) in self.btrfs_state.configs.iter().enumerate() {
+                let cx = pad_x + (ci as f32) * (cw + cgap);
+                let active = *cfg == self.btrfs_state.active_config;
+                let c_idx = self.hits.len();
+                let c_hov = self.hover_hit == Some(c_idx);
+                let bg = if active {
+                    theme.active_bg
+                } else if c_hov {
+                    theme.hover_btn
+                } else {
+                    theme.dialog
+                };
+                let fg = if active { theme.fg_dark } else { theme.fg_soft };
+                canvas.fill_rounded_rect(cx, y, cw, ch, 7.0, bg);
+                canvas.draw_text_center(text, cfg, cx + cw * 0.5, y + ch * 0.5, 11.5, fg, None);
+                self.hits.push(MenuHit {
+                    x: cx,
+                    y,
+                    w: cw,
+                    h: ch,
+                    list_idx: None,
+                    action: MenuHitAction::SelectBtrfsConfig(cfg.clone()),
+                });
+            }
+            y += cfg_h;
+        }
+
+        // Quick actions row: + Snapshot | Scrub | Balance
+        let agap = 6.0f32;
+        let aw = ((inner_w - 2.0 * agap) / 3.0).floor();
+        let ah = 28.0f32;
+        for (ai, (lbl, accent, act)) in [
+            ("+ Snapshot", true, MenuHitAction::CreateBtrfsSnapshot),
+            ("Scrub", false, MenuHitAction::RunBtrfsMaintenance("scrub")),
+            ("Balance", false, MenuHitAction::RunBtrfsMaintenance("balance")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ax = pad_x + (ai as f32) * (aw + agap);
+            let a_idx = self.hits.len();
+            let a_hov = self.hover_hit == Some(a_idx);
+            let bg = if accent && !a_hov {
+                theme.active_bg
+            } else if a_hov {
+                theme.hover_btn
+            } else {
+                theme.dialog
+            };
+            let fg = if accent && !a_hov { theme.fg_dark } else { theme.fg_main };
+            canvas.fill_rounded_rect(ax, y, aw, ah, 7.0, bg);
+            canvas.draw_text_center(text, lbl, ax + aw * 0.5, y + ah * 0.5, 11.5, fg, None);
+            self.hits.push(MenuHit {
+                x: ax,
+                y,
+                w: aw,
+                h: ah,
+                list_idx: None,
+                action: act,
+            });
+        }
+        y += act_h;
+
+        if banner_h > 0.0 {
+            let msg = if self.btrfs_state.loading {
+                "Loading Snapper snapshots..."
+            } else {
+                self.btrfs_state.feedback.as_deref().unwrap_or("")
+            };
+            let col = if !self.btrfs_state.loading && self.btrfs_state.feedback.is_some() {
+                theme.fg_soft
+            } else {
+                theme.fg_muted
+            };
+            canvas.draw_text_left(text, msg, pad_x + 4.0, y + 10.0, 10.5, col, Some(inner_w - 8.0));
+            y += banner_h;
+        }
+
+        canvas.fill_rect(pad_x + 4.0, y + 2.0, inner_w - 8.0, 1.0, theme.sep);
+        y += 8.0;
+        let snap_title = if self.btrfs_state.active_config.is_empty() {
+            "Snapshots".to_string()
+        } else {
+            format!("Snapshots ({})", self.btrfs_state.active_config)
+        };
+        canvas.draw_text_left(text, &snap_title, pad_x + 4.0, y + 9.0, 11.0, theme.fg_muted, None);
+
+        let view_top = y + list_hdr_h;
+        self.scroll_view_top = view_top;
+        self.scroll_view_h = view_h;
+        let item_w = inner_w - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
+
+        let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
+        if self.btrfs_state.needs_auth {
+            view.fill_rounded_rect(pad_x, 2.0, item_w, 68.0, 8.0, theme.dialog);
+            view.draw_text_left(
+                text,
+                "Root authorization required to read snapshots",
+                pad_x + 12.0,
+                20.0,
+                11.0,
+                theme.fg_muted,
+                Some(item_w - 24.0),
+            );
+            let ub_w = item_w - 24.0;
+            let ub_h = 26.0f32;
+            let ub_x = pad_x + 12.0;
+            let ub_y = 36.0f32;
+            let u_idx = self.hits.len();
+            let u_hov = self.hover_hit == Some(u_idx);
+            view.fill_rounded_rect(ub_x, ub_y, ub_w, ub_h, 6.0, if u_hov { theme.hover_btn } else { theme.active_bg });
+            view.draw_text_center(
+                text,
+                "Unlock Snapshots (Polkit)",
+                ub_x + ub_w * 0.5,
+                ub_y + ub_h * 0.5,
+                11.0,
+                if u_hov { theme.fg_main } else { theme.fg_dark },
+                None,
+            );
+            self.hits.push(MenuHit {
+                x: ub_x,
+                y: view_top + ub_y,
+                w: ub_w,
+                h: ub_h,
+                list_idx: None,
+                action: MenuHitAction::RefreshBtrfs(true),
+            });
+        } else if self.btrfs_state.snapshots.is_empty() {
+            let empty_lbl = if self.btrfs_state.loading {
+                "Loading..."
+            } else {
+                "No snapshots found"
+            };
+            view.draw_text_left(text, empty_lbl, pad_x + 6.0, 18.0, 12.0, theme.fg_muted, None);
+        } else {
+            for (i, snap) in self.btrfs_state.snapshots.iter().enumerate() {
+                let ry = (i as f32) * step - self.scroll_y;
+                if ry + row_h <= 0.0 || ry >= view_h {
+                    continue;
+                }
+                view.fill_rounded_rect(pad_x, ry, item_w, row_h, 7.0, theme.dialog);
+                let id_lbl = format!("#{}", snap.id);
+                let id_w = (text.measure_width(&id_lbl, 10.5) + 12.0).max(34.0);
+                view.fill_rounded_rect(pad_x + 7.0, ry + 8.0, id_w, 22.0, 5.0, theme.popover);
+                view.draw_text_center(text, &id_lbl, pad_x + 7.0 + id_w * 0.5, ry + 19.0, 10.5, theme.fg_main, None);
+
+                let del_w = 22.0f32;
+                let rst_w = 54.0f32;
+                let del_x = pad_x + item_w - 6.0 - del_w;
+                let rst_x = del_x - 4.0 - rst_w;
+                let txt_x = pad_x + 13.0 + id_w;
+                let max_txt_w = (rst_x - txt_x - 6.0).max(40.0);
+
+                let top_lbl = if snap.description.is_empty() {
+                    snap.snap_type.clone()
+                } else {
+                    snap.description.clone()
+                };
+                view.draw_text_left(text, &top_lbl, txt_x, ry + 12.5, 11.5, theme.fg_main, Some(max_txt_w));
+                view.draw_text_left(text, &snap.date, txt_x, ry + 27.5, 10.0, theme.fg_muted, Some(max_txt_w));
+
+                let vy0 = (view_top + ry + 7.0).max(view_top);
+                let vy1 = (view_top + ry + 31.0).min(view_top + view_h);
+
+                let r_idx = self.hits.len();
+                let r_hov = self.hover_hit == Some(r_idx);
+                view.fill_rounded_rect(rst_x, ry + 7.0, rst_w, 24.0, 5.0, if r_hov { theme.hover_btn } else { theme.popover });
+                view.draw_text_center(text, "Restore", rst_x + rst_w * 0.5, ry + 19.0, 10.0, theme.fg_soft, None);
+                self.hits.push(MenuHit {
+                    x: rst_x,
+                    y: vy0,
+                    w: rst_w,
+                    h: (vy1 - vy0).max(0.0),
+                    list_idx: None,
+                    action: MenuHitAction::RestoreBtrfsSnapshot(snap.id),
+                });
+
+                let d_idx = self.hits.len();
+                let d_hov = self.hover_hit == Some(d_idx);
+                let d_bg = if d_hov {
+                    Rgba::new(191, 97, 106, 220)
+                } else {
+                    theme.popover
+                };
+                let d_fg = if d_hov { Rgba::new(255, 255, 255, 255) } else { theme.fg_muted };
+                view.fill_rounded_rect(del_x, ry + 7.0, del_w, 24.0, 5.0, d_bg);
+                view.draw_text_center(text, "×", del_x + del_w * 0.5, ry + 19.0, 12.0, d_fg, None);
+                self.hits.push(MenuHit {
+                    x: del_x,
+                    y: vy0,
+                    w: del_w,
+                    h: (vy1 - vy0).max(0.0),
+                    list_idx: None,
+                    action: MenuHitAction::DeleteBtrfsSnapshot(snap.id),
+                });
+            }
+        }
+        canvas.blit_canvas(0.0, view_top, &view);
+        self.draw_scrollbar(&mut canvas, w, view_top, view_h, list_h, theme);
+        Some(canvas)
+    }
+
     fn draw_section_card(
         canvas: &mut Canvas,
         text: &mut TextEngine,
@@ -4510,7 +5063,7 @@ impl MenuState {
         } else if self.wp_tab == WallpaperTab::Layout {
             682
         } else if self.wp_tab == WallpaperTab::Widgets {
-            590
+            666
         } else if has_svg_tint {
             596
         } else {
@@ -4652,6 +5205,8 @@ impl MenuState {
                         bw.show_brightness,
                         bw.show_powerprofile,
                         bw.show_fan,
+                        bw.show_btrfs,
+                        bw.show_updates,
                         bw.show_capture,
                         bw.show_wallpaper,
                     ]
@@ -4664,11 +5219,13 @@ impl MenuState {
                         bw.label_brightness,
                         bw.label_powerprofile,
                         bw.label_fan,
+                        bw.label_btrfs,
+                        bw.label_updates,
                     ]
                     .into_iter()
                     .filter(|&v| v)
                     .count();
-                    format!("{shown}/8 visible · {labels}/5 labels")
+                    format!("{shown}/10 visible · {labels}/7 labels")
                 }
                 WallpaperTab::Wallpapers => String::new(),
             };
@@ -6312,7 +6869,7 @@ impl MenuState {
                 } else {
                     None
                 };
-                let sys_rows: [(UiIcon, &str, bool, Option<bool>, &'static str, Option<&str>); 5] = [
+                let sys_rows: [(UiIcon, &str, bool, Option<bool>, &'static str, Option<&str>); 7] = [
                     (UiIcon::Volume, "Audio", bw.show_audio, Some(bw.label_audio), "audio", None),
                     (UiIcon::WifiHigh, "Network", bw.show_network, Some(bw.label_network), "network", None),
                     (
@@ -6332,6 +6889,15 @@ impl MenuState {
                         (!self.hw_caps.has_power_profiles).then_some("Unavailable"),
                     ),
                     (UiIcon::Fan, "Fan Control", bw.show_fan, Some(bw.label_fan), "fan", fan_badge),
+                    (
+                        UiIcon::Btrfs,
+                        "Btrfs Snapshots",
+                        bw.show_btrfs,
+                        Some(bw.label_btrfs),
+                        "btrfs",
+                        (!self.hw_caps.has_btrfs).then_some("Unavailable"),
+                    ),
+                    (UiIcon::Updates, "System Updates", bw.show_updates, Some(bw.label_updates), "updates", None),
                 ];
 
                 let util_rows: [(UiIcon, &str, bool, Option<bool>, &'static str, Option<&str>); 3] = [
@@ -6341,7 +6907,7 @@ impl MenuState {
                 ];
 
                 let c1_y = body_y;
-                let c1_h = 222.0f32;
+                let c1_h = 298.0f32;
                 Self::draw_section_card(&mut canvas, text, pad_x, c1_y, inner_w, c1_h, "SYSTEM & HARDWARE", theme, card_bd);
 
                 let c2_y = c1_y + c1_h + 8.0;
@@ -7817,6 +8383,8 @@ impl MenuState {
                     "brightness" => bw.show_brightness = !bw.show_brightness,
                     "powerprofile" => bw.show_powerprofile = !bw.show_powerprofile,
                     "fan" => bw.show_fan = !bw.show_fan,
+                    "btrfs" => bw.show_btrfs = !bw.show_btrfs,
+                    "updates" => bw.show_updates = !bw.show_updates,
                     "capture" => bw.show_capture = !bw.show_capture,
                     "wallpaper" => bw.show_wallpaper = !bw.show_wallpaper,
                     _ => {}
@@ -7857,6 +8425,18 @@ impl MenuState {
                             bw.show_fan = true;
                         }
                     }
+                    "btrfs" => {
+                        bw.label_btrfs = !bw.label_btrfs;
+                        if bw.label_btrfs {
+                            bw.show_btrfs = true;
+                        }
+                    }
+                    "updates" => {
+                        bw.label_updates = !bw.label_updates;
+                        if bw.label_updates {
+                            bw.show_updates = true;
+                        }
+                    }
                     _ => {}
                 }
                 save_shell_config(&self.shell_config);
@@ -7870,6 +8450,8 @@ impl MenuState {
                 bw.show_brightness = true;
                 bw.show_powerprofile = true;
                 bw.show_fan = true;
+                bw.show_btrfs = true;
+                bw.show_updates = true;
                 bw.show_capture = true;
                 bw.show_wallpaper = true;
                 save_shell_config(&self.shell_config);
@@ -7882,8 +8464,105 @@ impl MenuState {
                 bw.label_brightness = on;
                 bw.label_powerprofile = on;
                 bw.label_fan = on;
+                bw.label_btrfs = on;
+                bw.label_updates = on;
                 save_shell_config(&self.shell_config);
                 MenuEventResult::RedrawBarsAndMenu
+            }
+            MenuHitAction::RefreshUpdates => {
+                if self.updates_state.checking {
+                    return MenuEventResult::None;
+                }
+                self.updates_state.checking = true;
+                self.updates_state.feedback = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let st = check_system_updates(true);
+                    let _ = tx.send(BgMessage::UpdatesLoaded(st));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::RunSystemUpgrade => {
+                launch_system_upgrade_terminal(self.hw_caps.has_btrfs);
+                MenuEventResult::Close
+            }
+            MenuHitAction::ToggleAutoUpdate => {
+                if self.updates_busy || !self.updates_state.auto_update_supported {
+                    return MenuEventResult::None;
+                }
+                let next = !self.updates_state.auto_update_enabled;
+                self.updates_busy = true;
+                self.updates_state.feedback = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = toggle_auto_update(next);
+                    let _ = tx.send(BgMessage::AutoUpdateToggled(res));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::SelectBtrfsConfig(cfg) => {
+                self.btrfs_state.active_config = cfg.clone();
+                self.btrfs_state.loading = true;
+                self.btrfs_state.feedback = None;
+                self.scroll_y = 0.0;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let st = read_btrfs_state(&cfg, false);
+                    let _ = tx.send(BgMessage::BtrfsLoaded(st));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::RefreshBtrfs(allow_pkexec) => {
+                self.btrfs_state.loading = true;
+                self.btrfs_state.feedback = None;
+                let cfg = self.btrfs_state.active_config.clone();
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let st = read_btrfs_state(&cfg, allow_pkexec);
+                    let _ = tx.send(BgMessage::BtrfsLoaded(st));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::CreateBtrfsSnapshot => {
+                let cfg = self.btrfs_state.active_config.clone();
+                if cfg.is_empty() || self.btrfs_state.loading {
+                    return MenuEventResult::None;
+                }
+                self.btrfs_state.loading = true;
+                self.btrfs_state.feedback = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = create_btrfs_snapshot(&cfg, "Manual snapshot (Helena)")
+                        .map(|_| format!("Snapshot created in [{cfg}]"));
+                    let st = read_btrfs_state(&cfg, false);
+                    let _ = tx.send(BgMessage::BtrfsActionDone(res, st));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::DeleteBtrfsSnapshot(id) => {
+                let cfg = self.btrfs_state.active_config.clone();
+                if cfg.is_empty() || id == 0 || self.btrfs_state.loading {
+                    return MenuEventResult::None;
+                }
+                self.btrfs_state.loading = true;
+                self.btrfs_state.feedback = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = delete_btrfs_snapshot(&cfg, id)
+                        .map(|_| format!("Deleted snapshot #{id}"));
+                    let st = read_btrfs_state(&cfg, false);
+                    let _ = tx.send(BgMessage::BtrfsActionDone(res, st));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::RestoreBtrfsSnapshot(id) => {
+                let cfg = self.btrfs_state.active_config.clone();
+                launch_btrfs_restore_terminal(&cfg, id);
+                MenuEventResult::Close
+            }
+            MenuHitAction::RunBtrfsMaintenance(op) => {
+                launch_btrfs_maintenance_terminal(op);
+                MenuEventResult::Close
             }
             MenuHitAction::SetFanMode(spec) => {
                 if self.fan_busy {

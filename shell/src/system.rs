@@ -684,6 +684,7 @@ pub struct HardwareCapabilities {
     pub has_power_profiles: bool,
     pub has_fan_control: bool,
     pub has_hwmon_fan: bool,
+    pub has_btrfs: bool,
 }
 
 impl Default for HardwareCapabilities {
@@ -693,6 +694,7 @@ impl Default for HardwareCapabilities {
             has_power_profiles: true,
             has_fan_control: true,
             has_hwmon_fan: false,
+            has_btrfs: true,
         }
     }
 }
@@ -786,11 +788,15 @@ pub fn detect_hardware_capabilities() -> HardwareCapabilities {
     let has_power_profiles = get_power_profile_opt().is_some();
     let has_fan_control = Path::new(K12_DEV).is_dir();
     let has_hwmon_fan = !collect_hwmon_fan_rpms().is_empty();
+    let has_btrfs = run_capture("findmnt", &["-t", "btrfs", "-n", "-o", "TARGET"])
+        .map_or(false, |s| !s.trim().is_empty())
+        || !list_snapper_configs().is_empty();
     HardwareCapabilities {
         has_brightness,
         has_power_profiles,
         has_fan_control,
         has_hwmon_fan,
+        has_btrfs,
     }
 }
 
@@ -2005,6 +2011,14 @@ pub struct BarWidgetsConfig {
     pub show_capture: bool,
     #[serde(default = "default_true")]
     pub show_wallpaper: bool,
+    #[serde(default = "default_true")]
+    pub show_updates: bool,
+    #[serde(default)]
+    pub label_updates: bool,
+    #[serde(default = "default_true")]
+    pub show_btrfs: bool,
+    #[serde(default)]
+    pub label_btrfs: bool,
 }
 
 impl Default for BarWidgetsConfig {
@@ -2023,6 +2037,10 @@ impl Default for BarWidgetsConfig {
             label_fan: false,
             show_capture: true,
             show_wallpaper: true,
+            show_updates: true,
+            label_updates: false,
+            show_btrfs: true,
+            label_btrfs: false,
         }
     }
 }
@@ -4610,6 +4628,609 @@ pub fn check_local_imap_mail() -> Option<MailCheckResult> {
     serde_json::from_str::<MailCheckResult>(&raw).ok()
 }
 
+// ---------------------------------------------------------------------------
+// System Updater (dnf5/dnf/pacman/apt/zypper + Flatpak + Auto-Update)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageUpdate {
+    pub name: String,
+    pub version: String,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdatesState {
+    pub checking: bool,
+    pub updates: Vec<PackageUpdate>,
+    pub backend: String,
+    pub auto_update_enabled: bool,
+    pub auto_update_supported: bool,
+    pub last_checked: String,
+    pub feedback: Option<String>,
+}
+
+pub fn detect_update_backend() -> &'static str {
+    if command_exists("dnf5") {
+        "dnf5"
+    } else if command_exists("dnf") {
+        "dnf"
+    } else if command_exists("checkupdates") || command_exists("pacman") {
+        "pacman"
+    } else if command_exists("apt") {
+        "apt"
+    } else if command_exists("zypper") {
+        "zypper"
+    } else {
+        "unknown"
+    }
+}
+
+pub fn parse_dnf5_check_upgrade(raw: &str) -> Vec<PackageUpdate> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let tr = line.trim();
+        if tr.is_empty()
+            || tr.starts_with("Updating ")
+            || tr.starts_with("Repositories ")
+            || tr.starts_with("Last metadata ")
+            || tr.starts_with("Obsoleting ")
+            || tr.starts_with("Paketquellen")
+            || tr.starts_with("Letzte ")
+        {
+            continue;
+        }
+        let parts: Vec<&str> = tr.split_whitespace().collect();
+        if parts.len() < 2 {
+            continue;
+        }
+        let raw_name = parts[0];
+        let name = raw_name
+            .rsplit_once('.')
+            .filter(|(_, arch)| {
+                matches!(
+                    *arch,
+                    "x86_64" | "noarch" | "aarch64" | "i686" | "x86_64_v3"
+                )
+            })
+            .map(|(pkg, _)| pkg)
+            .unwrap_or(raw_name)
+            .to_string();
+        let version = parts[1].to_string();
+        let source = parts.get(2).copied().unwrap_or("system").to_string();
+        if !name.is_empty() && !version.is_empty() {
+            out.push(PackageUpdate {
+                name,
+                version,
+                source,
+            });
+        }
+    }
+    out
+}
+
+pub fn parse_flatpak_updates(raw: &str) -> Vec<PackageUpdate> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let tr = line.trim();
+        if tr.is_empty() {
+            continue;
+        }
+        let mut cols = tr.split('\t');
+        let app = cols.next().unwrap_or("").trim();
+        let ver = cols.next().unwrap_or("").trim();
+        if !app.is_empty() {
+            out.push(PackageUpdate {
+                name: app.to_string(),
+                version: if ver.is_empty() {
+                    "update".to_string()
+                } else {
+                    ver.to_string()
+                },
+                source: "flatpak".to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn parse_pacman_updates(raw: &str) -> Vec<PackageUpdate> {
+    raw.lines()
+        .filter_map(|line| {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 2 {
+                Some(PackageUpdate {
+                    name: parts[0].to_string(),
+                    version: parts.last().copied().unwrap_or("").to_string(),
+                    source: "pacman".to_string(),
+                })
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+fn detect_auto_update_unit() -> Option<&'static str> {
+    for unit in [
+        "dnf5-automatic.timer",
+        "dnf-automatic.timer",
+        "unattended-upgrades.service",
+    ] {
+        let out = Command::new("systemctl")
+            .args(["list-unit-files", unit, "--no-legend"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok();
+        if let Some(o) = out {
+            let s = String::from_utf8_lossy(&o.stdout);
+            if s.contains(unit) {
+                return Some(unit);
+            }
+        }
+    }
+    None
+}
+
+pub fn is_auto_update_enabled() -> (bool, bool) {
+    let Some(unit) = detect_auto_update_unit() else {
+        return (false, false);
+    };
+    let enabled = Command::new("systemctl")
+        .args(["is-enabled", "--quiet", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    (true, enabled)
+}
+
+pub fn toggle_auto_update(enable: bool) -> Result<bool, String> {
+    let Some(unit) = detect_auto_update_unit() else {
+        return Err("No auto-update timer unit installed".into());
+    };
+    let script = if enable {
+        if unit.starts_with("dnf") {
+            format!(
+                "mkdir -p /etc/dnf/automatic.conf.d && printf '[commands]\\napply_updates = yes\\ndownload_updates = yes\\n' > /etc/dnf/automatic.conf.d/90-helena-autoupdate.conf && systemctl enable --now {unit}"
+            )
+        } else {
+            format!("systemctl enable --now {unit}")
+        }
+    } else {
+        format!("systemctl disable --now {unit}")
+    };
+    let out = Command::new("pkexec")
+        .args(["sh", "-c", &script])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("Failed to invoke pkexec: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(if err.is_empty() {
+            "Authorization cancelled or failed".into()
+        } else {
+            err
+        });
+    }
+    Ok(is_auto_update_enabled().1)
+}
+
+pub fn check_system_updates(refresh_metadata: bool) -> UpdatesState {
+    let backend = detect_update_backend();
+    let (auto_supported, auto_enabled) = is_auto_update_enabled();
+    let mut updates = Vec::new();
+    let mut feedback = None;
+
+    match backend {
+        "dnf5" | "dnf" => {
+            let mut args = vec!["check-upgrade", "-q"];
+            if refresh_metadata {
+                args.push("--refresh");
+            }
+            if let Ok(out) = Command::new(backend)
+                .args(&args)
+                .stdin(Stdio::null())
+                .output()
+            {
+                let code = out.status.code().unwrap_or(-1);
+                if code == 0 || code == 100 {
+                    updates.extend(parse_dnf5_check_upgrade(&String::from_utf8_lossy(
+                        &out.stdout,
+                    )));
+                } else {
+                    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    if !err.is_empty() {
+                        feedback = Some(err.lines().next().unwrap_or("").to_string());
+                    }
+                }
+            }
+        }
+        "pacman" => {
+            let prog = if command_exists("checkupdates") {
+                "checkupdates"
+            } else {
+                "pacman"
+            };
+            let args: &[&str] = if prog == "checkupdates" { &[] } else { &["-Qu"] };
+            if let Ok(out) = Command::new(prog).args(args).stdin(Stdio::null()).output() {
+                updates.extend(parse_pacman_updates(&String::from_utf8_lossy(&out.stdout)));
+            }
+        }
+        "apt" => {
+            if let Some(raw) = run_capture("apt", &["list", "--upgradable"]) {
+                for line in raw.lines() {
+                    if let Some((pkg, rest)) = line.split_once('/') {
+                        let ver = rest.split_whitespace().nth(1).unwrap_or("update");
+                        updates.push(PackageUpdate {
+                            name: pkg.to_string(),
+                            version: ver.to_string(),
+                            source: "apt".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        "zypper" => {
+            if let Some(raw) = run_capture("zypper", &["-q", "lu"]) {
+                for line in raw.lines() {
+                    let cols: Vec<&str> = line.split('|').map(str::trim).collect();
+                    if cols.len() >= 5 && cols[0] == "v" {
+                        updates.push(PackageUpdate {
+                            name: cols[2].to_string(),
+                            version: cols[4].to_string(),
+                            source: cols[1].to_string(),
+                        });
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    if command_exists("flatpak") {
+        if let Some(raw) = run_capture(
+            "flatpak",
+            &["remote-ls", "--updates", "--columns=application,version"],
+        ) {
+            updates.extend(parse_flatpak_updates(&raw));
+        }
+    }
+
+    UpdatesState {
+        checking: false,
+        updates,
+        backend: backend.to_string(),
+        auto_update_enabled: auto_enabled,
+        auto_update_supported: auto_supported,
+        last_checked: chrono::Local::now().format("%H:%M").to_string(),
+        feedback,
+    }
+}
+
+pub fn launch_system_upgrade_terminal(has_btrfs: bool) {
+    let backend = detect_update_backend();
+    let snap_step = if has_btrfs && command_exists("snapper") {
+        "if snapper --jsonout list-configs 2>/dev/null | grep -q '\"root\"'; then sudo snapper -c root create --description 'Pre-Update (Helena)' && echo 'Created pre-update Btrfs snapshot.'; fi; "
+    } else {
+        ""
+    };
+    let upgrade_step = match backend {
+        "dnf5" => "sudo dnf5 upgrade --refresh",
+        "dnf" => "sudo dnf upgrade --refresh",
+        "pacman" => "sudo pacman -Syu",
+        "apt" => "sudo apt update && sudo apt upgrade",
+        "zypper" => "sudo zypper dup",
+        _ => "echo 'Unsupported package manager'",
+    };
+    let flatpak_step = if command_exists("flatpak") {
+        " && flatpak update"
+    } else {
+        ""
+    };
+    let refresh_bin = script_path("helena-shell");
+    let full_cmd = format!(
+        "{snap_step}{upgrade_step}{flatpak_step}; {refresh_bin} refresh updates; {refresh_bin} refresh btrfs; echo ''; read -rp 'Done. Press Enter to close...' _"
+    );
+    spawn_detached("ghostty", &["-e", "bash", "-lc", &full_cmd]);
+}
+
+// ---------------------------------------------------------------------------
+// Btrfs & Snapper Manager (replaces Qt btrfs-assistant)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtrfsSnapshot {
+    pub id: u32,
+    pub snap_type: String,
+    pub date: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BtrfsUsage {
+    pub data_used: String,
+    pub data_total: String,
+    pub meta_used: String,
+    pub meta_total: String,
+    pub short_label: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BtrfsState {
+    pub present: bool,
+    pub loading: bool,
+    pub needs_auth: bool,
+    pub configs: Vec<String>,
+    pub active_config: String,
+    pub usage: BtrfsUsage,
+    pub snapshots: Vec<BtrfsSnapshot>,
+    pub feedback: Option<String>,
+}
+
+pub fn parse_btrfs_df(raw: &str) -> BtrfsUsage {
+    let mut usage = BtrfsUsage::default();
+    for line in raw.lines() {
+        let tr = line.trim();
+        let extract = |key: &str| -> Option<String> {
+            let idx = tr.find(key)?;
+            let rest = &tr[idx + key.len()..];
+            Some(rest.split(',').next()?.trim().to_string())
+        };
+        if tr.starts_with("Data,") {
+            if let (Some(total), Some(used)) = (extract("total="), extract("used=")) {
+                let compact = used
+                    .trim_end_matches("iB")
+                    .split('.')
+                    .next()
+                    .unwrap_or(&used)
+                    .to_string();
+                usage.short_label = if compact.is_empty() {
+                    used.clone()
+                } else if used.contains("GiB") {
+                    format!("{compact}G")
+                } else if used.contains("TiB") {
+                    format!("{compact}T")
+                } else {
+                    used.clone()
+                };
+                usage.data_total = total;
+                usage.data_used = used;
+            }
+        } else if tr.starts_with("Metadata,") {
+            if let (Some(total), Some(used)) = (extract("total="), extract("used=")) {
+                usage.meta_total = total;
+                usage.meta_used = used;
+            }
+        }
+    }
+    usage
+}
+
+pub fn parse_snapper_list_json(raw: &str, cfg_name: &str) -> Vec<BtrfsSnapshot> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return Vec::new();
+    };
+    let arr_opt = val
+        .get(cfg_name)
+        .and_then(|v| v.as_array())
+        .or_else(|| {
+            val.as_object()
+                .and_then(|obj| obj.values().find_map(|v| v.as_array()))
+        })
+        .or_else(|| val.as_array());
+    let Some(arr) = arr_opt else {
+        return Vec::new();
+    };
+    let mut snaps = Vec::new();
+    for item in arr {
+        let id = item.get("number").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+        if id == 0 {
+            continue;
+        }
+        let snap_type = item
+            .get("type")
+            .and_then(|v| v.as_str())
+            .unwrap_or("single")
+            .to_string();
+        let date_full = item
+            .get("date")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let date = date_full.chars().take(16).collect::<String>();
+        let description = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        snaps.push(BtrfsSnapshot {
+            id,
+            snap_type,
+            date,
+            description,
+        });
+    }
+    snaps.sort_by(|a, b| b.id.cmp(&a.id));
+    snaps
+}
+
+pub fn list_snapper_configs() -> Vec<String> {
+    let Some(raw) = run_capture("snapper", &["--jsonout", "list-configs"]) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(arr) = val.get("configs").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(c) = item.get("config").and_then(|v| v.as_str()) {
+                if !c.is_empty() {
+                    out.push(c.to_string());
+                }
+            }
+        }
+    }
+    out.sort_by_key(|c| (if c == "root" { 0 } else { 1 }, c.clone()));
+    out
+}
+
+pub fn read_btrfs_state(active_cfg: &str, allow_pkexec: bool) -> BtrfsState {
+    let has_fs = run_capture("findmnt", &["-t", "btrfs", "-n", "-o", "TARGET"])
+        .map_or(false, |s| !s.trim().is_empty());
+    let configs = list_snapper_configs();
+    let present = has_fs || !configs.is_empty();
+    if !present {
+        return BtrfsState::default();
+    }
+    let usage = run_capture("btrfs", &["filesystem", "df", "-h", "/"])
+        .map(|s| parse_btrfs_df(&s))
+        .unwrap_or_default();
+
+    let cfg = if !active_cfg.is_empty() && configs.iter().any(|c| c == active_cfg) {
+        active_cfg.to_string()
+    } else {
+        configs.first().cloned().unwrap_or_default()
+    };
+
+    let mut snapshots = Vec::new();
+    let mut needs_auth = false;
+    let mut feedback = None;
+    if !cfg.is_empty() {
+        let direct = Command::new("snapper")
+            .args(["--jsonout", "-c", &cfg, "list"])
+            .stdin(Stdio::null())
+            .output();
+        match direct {
+            Ok(out) if out.status.success() => {
+                snapshots = parse_snapper_list_json(&String::from_utf8_lossy(&out.stdout), &cfg);
+            }
+            Ok(out) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr).to_lowercase();
+                let denied = err_txt.contains("permission")
+                    || err_txt.contains("berechtigung")
+                    || err_txt.contains("not permitted");
+                if denied && allow_pkexec {
+                    if let Ok(pout) = Command::new("pkexec")
+                        .args(["snapper", "--jsonout", "-c", &cfg, "list"])
+                        .stdin(Stdio::null())
+                        .output()
+                    {
+                        if pout.status.success() {
+                            snapshots = parse_snapper_list_json(
+                                &String::from_utf8_lossy(&pout.stdout),
+                                &cfg,
+                            );
+                        } else {
+                            needs_auth = true;
+                            feedback = Some("Authentication required".into());
+                        }
+                    } else {
+                        needs_auth = true;
+                    }
+                } else if denied {
+                    needs_auth = true;
+                } else if !err_txt.trim().is_empty() {
+                    feedback = Some(err_txt.lines().next().unwrap_or("").to_string());
+                }
+            }
+            Err(_) => {}
+        }
+    }
+
+    BtrfsState {
+        present,
+        loading: false,
+        needs_auth,
+        configs,
+        active_config: cfg,
+        usage,
+        snapshots,
+        feedback,
+    }
+}
+
+fn run_snapper_priv(args: &[&str]) -> Result<(), String> {
+    if let Ok(out) = Command::new("snapper")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            return Ok(());
+        }
+    }
+    let out = Command::new("pkexec")
+        .arg("snapper")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("pkexec failed: {e}"))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() {
+            "Snapshot command cancelled or failed".into()
+        } else {
+            err
+        })
+    }
+}
+
+pub fn create_btrfs_snapshot(cfg: &str, desc: &str) -> Result<(), String> {
+    if cfg.is_empty() {
+        return Err("No Snapper config available".into());
+    }
+    run_snapper_priv(&["-c", cfg, "create", "--description", desc])
+}
+
+pub fn delete_btrfs_snapshot(cfg: &str, id: u32) -> Result<(), String> {
+    if cfg.is_empty() || id == 0 {
+        return Err("Cannot delete snapshot #0".into());
+    }
+    let id_str = id.to_string();
+    run_snapper_priv(&["-c", cfg, "delete", &id_str])
+}
+
+pub fn launch_btrfs_restore_terminal(cfg: &str, id: u32) {
+    if cfg.is_empty() || id == 0 {
+        return;
+    }
+    let refresh_bin = script_path("helena-shell");
+    let action_cmd = if cfg == "root" {
+        format!(
+            "echo 'About to set Btrfs root rollback target to snapshot #{id} (reboot required after rollback).' && read -rp 'Type YES to confirm: ' ans && [ \"$ans\" = YES ] && sudo snapper -c root rollback {id}"
+        )
+    } else {
+        format!(
+            "echo 'About to restore [{cfg}] from snapshot #{id} via undochange {id}..0.' && read -rp 'Type YES to confirm: ' ans && [ \"$ans\" = YES ] && sudo snapper -c {cfg} undochange {id}..0"
+        )
+    };
+    let full_cmd = format!(
+        "{action_cmd}; {refresh_bin} refresh btrfs; echo ''; read -rp 'Press Enter to close...' _"
+    );
+    spawn_detached("ghostty", &["-e", "bash", "-lc", &full_cmd]);
+}
+
+pub fn launch_btrfs_maintenance_terminal(op: &str) {
+    let refresh_bin = script_path("helena-shell");
+    let cmd = match op {
+        "scrub" => "sudo btrfs scrub start -Bd /",
+        "balance" => "sudo btrfs balance start -dusage=50 -v /",
+        _ => return,
+    };
+    let full_cmd = format!(
+        "{cmd}; {refresh_bin} refresh btrfs; echo ''; read -rp 'Done. Press Enter to close...' _"
+    );
+    spawn_detached("ghostty", &["-e", "bash", "-lc", &full_cmd]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5094,5 +5715,56 @@ mod tests {
         let single_cfg = "# Monitors\n# example\nblur=1\n";
         let added = update_monitor_rule_in_conf(single_cfg, "eDP-1", 2560, 1600, 1.25, true);
         assert!(added.contains("# Monitors\nmonitor_rule=name:^eDP-1$,width:2560,height:1600,scale:1.25,primary:1\n"));
+    }
+
+    #[test]
+    fn test_parse_dnf5_and_flatpak_updates() {
+        use super::{parse_dnf5_check_upgrade, parse_flatpak_updates};
+        let dnf_sample = "\
+Updating and loading repositories:
+Letzte Metadatenprüfung: 12:00:00
+mesa-dri-drivers.x86_64    26.2.8-2.fc45   updates
+firefox.x86_64             134.0-1.fc45    updates
+helena-tools.noarch        1.2.0-1.fc45    copr:helena
+";
+        let pkgs = parse_dnf5_check_upgrade(dnf_sample);
+        assert_eq!(pkgs.len(), 3);
+        assert_eq!(pkgs[0].name, "mesa-dri-drivers");
+        assert_eq!(pkgs[0].version, "26.2.8-2.fc45");
+        assert_eq!(pkgs[0].source, "updates");
+        assert_eq!(pkgs[2].name, "helena-tools");
+
+        let fp = parse_flatpak_updates("org.gimp.GIMP\t3.0.2\ncom.obsproject.Studio\t31.0.1\n");
+        assert_eq!(fp.len(), 2);
+        assert_eq!(fp[0].name, "org.gimp.GIMP");
+        assert_eq!(fp[0].source, "flatpak");
+    }
+
+    #[test]
+    fn test_parse_btrfs_df_and_snapper_json() {
+        use super::{parse_btrfs_df, parse_snapper_list_json};
+        let df_sample = "\
+Data, single: total=121.01GiB, used=109.35GiB
+System, DUP: total=8.00MiB, used=16.00KiB
+Metadata, DUP: total=4.00GiB, used=1.55GiB
+";
+        let usage = parse_btrfs_df(df_sample);
+        assert_eq!(usage.data_used, "109.35GiB");
+        assert_eq!(usage.data_total, "121.01GiB");
+        assert_eq!(usage.meta_used, "1.55GiB");
+        assert_eq!(usage.short_label, "109G");
+
+        let snap_json = r#"{
+          "root": [
+            {"number": 0, "type": "single", "date": "", "description": "current"},
+            {"number": 12, "type": "pre", "date": "2026-12-12 09:15:00", "description": "dnf upgrade"},
+            {"number": 15, "type": "single", "date": "2026-12-13 21:00:00", "description": "Manual snapshot"}
+          ]
+        }"#;
+        let snaps = parse_snapper_list_json(snap_json, "root");
+        assert_eq!(snaps.len(), 2);
+        assert_eq!(snaps[0].id, 15);
+        assert_eq!(snaps[0].date, "2026-12-13 21:00");
+        assert_eq!(snaps[1].id, 12);
     }
 }
