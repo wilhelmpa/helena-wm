@@ -1,0 +1,115 @@
+/* Seamless single-surface wallpaper-tinted glass for GTK3 apps (gnome-disks, dialogs, etc.)
+ * Synced automatically via ../gtk-4.0/mango-wallpaper-colors.css (@wp_win_bg) */
+@import url("../gtk-4.0/mango-wallpaper-colors.css");
+
+window.background:not(.chromium):not(.popup),
+window.background:not(.chromium):not(.popup):backdrop,
+dialog.background,
+dialog.background:backdrop {
+  background-color: @wp_win_bg;
+  background-image: none;
+  color: @wp_fg_main;
+}
+
+window.background.csd > headerbar.titlebar.default-decoration {
+  min-height: 36px;
+}
+
+window.background:not(.chromium):not(.popup) headerbar,
+window.background:not(.chromium):not(.popup) headerbar:backdrop,
+window.background:not(.chromium):not(.popup) .titlebar,
+window.background:not(.chromium):not(.popup) .titlebar:backdrop,
+window.background:not(.chromium):not(.popup) paned,
+window.background:not(.chromium):not(.popup) paned > separator,
+window.background:not(.chromium):not(.popup) scrolledwindow,
+window.background:not(.chromium):not(.popup) viewport,
+window.background:not(.chromium):not(.popup) treeview.view:not(:selected),
+window.background:not(.chromium):not(.popup) treeview.view:backdrop:not(:selected),
+window.background:not(.chromium):not(.popup) treeview.view header button,
+window.background:not(.chromium):not(.popup) .view:not(:selected),
+window.background:not(.chromium):not(.popup) list,
+window.background:not(.chromium):not(.popup) list row:not(:selected):not(:hover):not(:active),
+window.background:not(.chromium):not(.popup) stack,
+window.background:not(.chromium):not(.popup) notebook,
+window.background:not(.chromium):not(.popup) notebook > stack,
+window.background:not(.chromium):not(.popup) notebook > header,
+window.background:not(.chromium):not(.popup) .sidebar,
+window.background:not(.chromium):not(.popup) placessidebar,
+window.background:not(.chromium):not(.popup) stacksidebar,
+window.background:not(.chromium):not(.popup) toolbar,
+window.background:not(.chromium):not(.popup) actionbar,
+window.background:not(.chromium):not(.popup) frame > border {
+  background-color: transparent;
+  background-image: none;
+  box-shadow: none;
+  border-color: transparent;
+}
+
+menu,
+.menu,
+popover.background,
+tooltip.background {
+  background-color: @wp_popover;
+  background-image: none;
+}
+
+.dim-label {
+  color: @wp_fg_muted;
+  opacity: 1;
+}
+
+/* Minimalist monochrome glass window control dots */
+button.minimize.titlebutton:not(.suggested-action):not(.destructive-action),
+button.maximize.titlebutton:not(.suggested-action):not(.destructive-action),
+button.close.titlebutton:not(.suggested-action):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.30);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  color: transparent;
+}
+
+button.minimize.titlebutton:hover:not(.suggested-action):not(.destructive-action),
+button.maximize.titlebutton:hover:not(.suggested-action):not(.destructive-action),
+button.close.titlebutton:hover:not(.suggested-action):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.85);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  color: #000000;
+}
+
+button.minimize.titlebutton:active:not(.suggested-action):not(.destructive-action),
+button.maximize.titlebutton:active:not(.suggested-action):not(.destructive-action),
+button.close.titlebutton:active:not(.suggested-action):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.65);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  color: #000000;
+}
+
+button.minimize.titlebutton:backdrop:not(.suggested-action):not(.destructive-action),
+button.maximize.titlebutton:backdrop:not(.suggested-action):not(.destructive-action),
+button.close.titlebutton:backdrop:not(.suggested-action):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.14);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  color: transparent;
+}
+
+button.minimize.titlebutton:backdrop:hover:not(.suggested-action):not(.destructive-action),
+button.maximize.titlebutton:backdrop:hover:not(.suggested-action):not(.destructive-action),
+button.close.titlebutton:backdrop:hover:not(.suggested-action):not(.destructive-action) {
+  background-color: rgba(255, 255, 255, 0.55);
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  color: #000000;
+}

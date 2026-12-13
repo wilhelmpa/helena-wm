@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Helena Desktop
+Comment=Lightweight Rust & Wayland Desktop Environment (fork of MangoWM)
+Exec=helena-session
+Type=Application
+DesktopNames=Helena;wlroots

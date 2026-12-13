@@ -1,0 +1,19 @@
+# Build artifacts & dependencies
+shell/target/
+shell/.sentry-native/
+compositor/build/
+
+# Python caches
+scripts/__pycache__/
+
+# Machine-specific & runtime user files
+*.local.json
+calendar-urls.local.json
+mail.local.json
+current-wallpaper
+wallpaper-dir
+svg-tint
+desktop-positions.json
+disable-wallpaper-theme
+saved-session.json
+theme-backup/

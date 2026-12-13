@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Helena Desktop Wayland session launcher.
+export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Helena}"
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-helena}"
+export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
+export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
+
+CFG_DIR="${HELENA_CONFIG_DIR:-$HOME/.config/helena}"
+DEFAULTS_DIR="/usr/local/share/helena/defaults"
+
+mkdir -p "$CFG_DIR"
+for f in config.conf shell-config.json theme.json; do
+  if [ ! -e "$CFG_DIR/$f" ] && [ -f "$DEFAULTS_DIR/$f" ]; then
+    cp -a "$DEFAULTS_DIR/$f" "$CFG_DIR/$f"
+  fi
+done
+
+if [ ! -e "$CFG_DIR/scripts" ] && [ -d "/usr/local/share/helena/scripts" ]; then
+  ln -s "/usr/local/share/helena/scripts" "$CFG_DIR/scripts"
+fi
+
+if [ ! -e "$CFG_DIR/wallpapers" ] && [ -d "/usr/local/share/helena/wallpapers" ]; then
+  ln -s "/usr/local/share/helena/wallpapers" "$CFG_DIR/wallpapers"
+fi
+
+if [ -f "$CFG_DIR/config.conf" ]; then
+  exec helena-wm -c "$CFG_DIR/config.conf" "$@"
+else
+  exec helena-wm "$@"
+fi

@@ -1,0 +1,468 @@
+/* Unified Opaque Single-Surface Design (#141414 Dark / #f5f5f5 Light)
+ * - Zero GTK blur & zero transparency (0% GPU overhead, full Wayland opaque_region culling)
+ * - Titlebar, Sidebar & Main Content in the exact same seamless color across all apps
+ * - Backup of original file: ~/.local/state/k12-blur-backup/gtk4.css.bak */
+
+@media (prefers-color-scheme: dark) {
+  @import url("colloid-grey-nord/dark.css");
+  @import url("helena-wallpaper-colors.css");
+
+  @define-color window_bg_color @wp_win_bg;
+  @define-color view_bg_color transparent;
+  @define-color headerbar_bg_color transparent;
+  @define-color headerbar_backdrop_color transparent;
+  @define-color headerbar_border_color transparent;
+  @define-color headerbar_shade_color transparent;
+  @define-color sidebar_bg_color transparent;
+  @define-color sidebar_backdrop_color transparent;
+  @define-color sidebar_border_color transparent;
+  @define-color sidebar_shade_color transparent;
+  @define-color secondary_sidebar_bg_color transparent;
+  @define-color secondary_sidebar_backdrop_color transparent;
+  @define-color secondary_sidebar_border_color transparent;
+  @define-color secondary_sidebar_shade_color transparent;
+  @define-color card_bg_color @wp_card_bg;
+  @define-color dialog_bg_color @wp_dialog;
+  @define-color popover_bg_color @wp_popover;
+  @define-color thumbnail_bg_color @wp_thumb;
+  @define-color window_fg_color @wp_fg_main;
+  @define-color view_fg_color @wp_fg_main;
+  @define-color headerbar_fg_color @wp_fg_main;
+  @define-color card_fg_color @wp_fg_main;
+  @define-color dialog_fg_color @wp_fg_main;
+  @define-color popover_fg_color @wp_fg_main;
+
+  /* Brave / Chromium: recessed @wp_bg tabstrip frame, elevated @wp_elevated active tab & toolbar */
+  window.background.chromium {
+    background-color: @wp_elevated;
+    background-image: none;
+    box-shadow: none;
+    border-color: transparent;
+    backdrop-filter: none;
+  }
+
+  window.background.chromium > headerbar.header-bar.titlebar,
+  window.background.chromium > headerbar.header-bar.titlebar:backdrop {
+    background-color: @wp_bg;
+    background-image: none;
+    box-shadow: none;
+    border-color: transparent;
+    backdrop-filter: none;
+  }
+
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium):not(.dialog),
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium):not(.dialog):backdrop {
+    background-color: @wp_win_bg;
+    backdrop-filter: none;
+  }
+
+  /* Seamless single surface: Titlebar, Sidebar & Views share one uniform @wp_win_bg surface with zero seams */
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .sidebar-pane,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .sidebar-pane:backdrop,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .content-pane,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) overlay-split-view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) navigation-split-view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) nautilus-window,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) placessidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) stacksidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .navigation-sidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) headerbar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) headerbar:backdrop,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) toolbarview > .top-bar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) toolbarview > .bottom-bar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) searchbar > revealer > box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) actionbar > revealer > box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) tabbar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) tabbar .box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) iconview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) listview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) gridview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview > header,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview > header > button,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) treeview.view > header > button,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview > text,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview > border,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) notebook > stack,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) scrolledwindow,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) viewport,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list:not(.boxed-list):not(.content),
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) paned > separator {
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-color: transparent;
+  }
+
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list.boxed-list,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list.content,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .card,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) card {
+    background-color: @wp_card_bg;
+  }
+
+  :root {
+    --dialog-bg-color: @wp_dialog;
+    --dialog-fg-color: @wp_fg_main;
+    --popover-bg-color: @wp_popover;
+    --popover-fg-color: @wp_fg_main;
+  }
+
+  dialog-host > dialog sheet,
+  dialog > sheet,
+  bottom-sheet > sheet,
+  window.dialog.background.csd,
+  window.dialog.background.csd:backdrop {
+    background-color: @wp_dialog;
+    background-image: none;
+    color: @wp_fg_main;
+  }
+
+  popover > contents,
+  popover > arrow,
+  popover.background > contents,
+  popover.background > arrow,
+  popover.menu > contents,
+  popover.menu > arrow,
+  window.background.csd popover > contents,
+  window.background.csd popover > arrow,
+  window.background.csd popover.menu > contents,
+  window.background.csd popover.menu > arrow {
+    background-color: @wp_popover;
+    background-image: none;
+    color: @wp_fg_main;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.55);
+  }
+
+  .display-container > mathdisplay,
+  .display-container .history-view {
+    background-color: rgba(255, 255, 255, 0.04);
+  }
+
+  .dim-label,
+  .dimmed {
+    color: @wp_fg_muted;
+    opacity: 1;
+  }
+
+  /* Minimalist monochrome glass window control dots */
+  windowcontrols > button.minimize,
+  windowcontrols > button.minimize:hover,
+  windowcontrols > button.minimize:active,
+  windowcontrols > button.minimize:focus,
+  windowcontrols > button.minimize:focus-visible,
+  windowcontrols > button.minimize:backdrop,
+  windowcontrols > button.minimize:backdrop:hover,
+  windowcontrols > button.maximize,
+  windowcontrols > button.maximize:hover,
+  windowcontrols > button.maximize:active,
+  windowcontrols > button.maximize:focus,
+  windowcontrols > button.maximize:focus-visible,
+  windowcontrols > button.maximize:backdrop,
+  windowcontrols > button.maximize:backdrop:hover,
+  windowcontrols > button.close,
+  windowcontrols > button.close:hover,
+  windowcontrols > button.close:active,
+  windowcontrols > button.close:focus,
+  windowcontrols > button.close:focus-visible,
+  windowcontrols > button.close:backdrop,
+  windowcontrols > button.close:backdrop:hover,
+  .content-pane headerbar windowcontrols > button.image-button.minimize,
+  .content-pane headerbar windowcontrols > button.image-button.minimize:hover,
+  .content-pane headerbar windowcontrols > button.image-button.minimize:active,
+  .content-pane headerbar windowcontrols > button.image-button.minimize:backdrop,
+  .content-pane headerbar windowcontrols > button.image-button.minimize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button.image-button.maximize,
+  .content-pane headerbar windowcontrols > button.image-button.maximize:hover,
+  .content-pane headerbar windowcontrols > button.image-button.maximize:active,
+  .content-pane headerbar windowcontrols > button.image-button.maximize:backdrop,
+  .content-pane headerbar windowcontrols > button.image-button.maximize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button.image-button.close,
+  .content-pane headerbar windowcontrols > button.image-button.close:hover,
+  .content-pane headerbar windowcontrols > button.image-button.close:active,
+  .content-pane headerbar windowcontrols > button.image-button.close:backdrop,
+  .content-pane headerbar windowcontrols > button.image-button.close:backdrop:hover {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  windowcontrols > button.minimize:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.maximize:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.close:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image {
+    background-color: rgba(255, 255, 255, 0.30);
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  windowcontrols > button.minimize:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.maximize:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.close:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image {
+    background-color: rgba(255, 255, 255, 0.85);
+    color: #000000;
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  windowcontrols > button.minimize:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.maximize:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  windowcontrols > button.close:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image {
+    background-color: rgba(255, 255, 255, 0.65);
+    color: #000000;
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  windowcontrols > button.minimize:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  windowcontrols > button.minimize:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  windowcontrols > button.maximize:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  windowcontrols > button.maximize:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  windowcontrols > button.close:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  windowcontrols > button.close:active:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).minimize:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).minimize:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).maximize:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).maximize:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).close:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).close:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:hover > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:active > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:hover > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:active > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:hover > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:active > image {
+    color: #000000;
+  }
+
+  toolbarview > .top-bar headerbar windowcontrols > button.minimize:backdrop > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.minimize:backdrop > image,
+  headerbar.flat windowcontrols > button.minimize:backdrop > image,
+  windowcontrols > button.minimize:backdrop:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  toolbarview > .top-bar headerbar windowcontrols > button.maximize:backdrop > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.maximize:backdrop > image,
+  headerbar.flat windowcontrols > button.maximize:backdrop > image,
+  windowcontrols > button.maximize:backdrop:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  toolbarview > .top-bar headerbar windowcontrols > button.close:backdrop > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.close:backdrop > image,
+  headerbar.flat windowcontrols > button.close:backdrop > image,
+  windowcontrols > button.close:backdrop:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).minimize:backdrop > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).maximize:backdrop > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).close:backdrop > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:backdrop > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:backdrop > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:backdrop > image {
+    background-color: rgba(255, 255, 255, 0.14);
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  toolbarview > .top-bar headerbar windowcontrols > button.minimize:backdrop:hover > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.minimize:backdrop:hover > image,
+  headerbar.flat windowcontrols > button.minimize:backdrop:hover > image,
+  windowcontrols > button.minimize:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  toolbarview > .top-bar headerbar windowcontrols > button.maximize:backdrop:hover > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.maximize:backdrop:hover > image,
+  headerbar.flat windowcontrols > button.maximize:backdrop:hover > image,
+  windowcontrols > button.maximize:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  toolbarview > .top-bar headerbar windowcontrols > button.close:backdrop:hover > image,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.close:backdrop:hover > image,
+  headerbar.flat windowcontrols > button.close:backdrop:hover > image,
+  windowcontrols > button.close:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque) > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:backdrop:hover > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:backdrop:hover > image,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:backdrop:hover > image {
+    background-color: rgba(255, 255, 255, 0.55);
+    color: #000000;
+    border: none;
+    box-shadow: none;
+    outline: none;
+  }
+
+  toolbarview > .top-bar headerbar windowcontrols > button.minimize:backdrop:hover,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.minimize:backdrop:hover,
+  headerbar.flat windowcontrols > button.minimize:backdrop:hover,
+  windowcontrols > button.minimize:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  toolbarview > .top-bar headerbar windowcontrols > button.maximize:backdrop:hover,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.maximize:backdrop:hover,
+  headerbar.flat windowcontrols > button.maximize:backdrop:hover,
+  windowcontrols > button.maximize:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  toolbarview > .top-bar headerbar windowcontrols > button.close:backdrop:hover,
+  toolbarview > .bottom-bar headerbar windowcontrols > button.close:backdrop:hover,
+  headerbar.flat windowcontrols > button.close:backdrop:hover,
+  windowcontrols > button.close:backdrop:hover:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque),
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).minimize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).minimize:backdrop:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).maximize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).maximize:backdrop:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).close:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).close:backdrop:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.minimize:backdrop:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.maximize:backdrop:active,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:backdrop:hover,
+  .content-pane headerbar windowcontrols > button:not(.raised):not(.suggested-action):not(.destructive-action):not(.opaque).image-button.close:backdrop:active {
+    color: #000000;
+  }
+}
+
+@media (prefers-color-scheme: light) {
+  @import url("colloid-grey-nord/light.css");
+
+  @define-color window_bg_color #f5f5f5;
+  @define-color view_bg_color #f5f5f5;
+  @define-color headerbar_bg_color #f5f5f5;
+  @define-color headerbar_backdrop_color #f5f5f5;
+  @define-color headerbar_border_color transparent;
+  @define-color headerbar_shade_color transparent;
+  @define-color sidebar_bg_color #f5f5f5;
+  @define-color sidebar_backdrop_color #f5f5f5;
+  @define-color sidebar_border_color transparent;
+  @define-color sidebar_shade_color transparent;
+  @define-color secondary_sidebar_bg_color #f5f5f5;
+  @define-color secondary_sidebar_backdrop_color #f5f5f5;
+  @define-color secondary_sidebar_border_color transparent;
+  @define-color secondary_sidebar_shade_color transparent;
+  @define-color card_bg_color #ffffff;
+  @define-color dialog_bg_color #ffffff;
+  @define-color popover_bg_color #ffffff;
+  @define-color thumbnail_bg_color #ffffff;
+
+  /* Brave / Chromium: recessed #e8e8e8 tabstrip frame, elevated #ffffff active tab & toolbar */
+  window.background.chromium {
+    background-color: #ffffff;
+    background-image: none;
+    box-shadow: none;
+    border-color: transparent;
+    backdrop-filter: none;
+  }
+
+  window.background.chromium > headerbar.header-bar.titlebar,
+  window.background.chromium > headerbar.header-bar.titlebar:backdrop {
+    background-color: #e8e8e8;
+    background-image: none;
+    box-shadow: none;
+    border-color: transparent;
+    backdrop-filter: none;
+  }
+
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium),
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium):backdrop {
+    background-color: #f5f5f5;
+    backdrop-filter: none;
+  }
+
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .sidebar-pane,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .sidebar-pane:backdrop,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) placessidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) stacksidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .navigation-sidebar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .content-pane,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) headerbar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) headerbar:backdrop,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) toolbarview > .top-bar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) toolbarview > .bottom-bar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) searchbar > revealer > box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) actionbar > revealer > box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) tabbar,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) tabbar .box,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) view,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) iconview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) listview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) gridview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview > header,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) columnview > header > button,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) treeview.view > header > button,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview > text,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) textview > border,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) notebook > stack,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) scrolledwindow,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) viewport,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list:not(.boxed-list):not(.content),
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) paned > separator {
+    background: transparent;
+    background-color: transparent;
+    background-image: none;
+    box-shadow: none;
+    border: none;
+    border-color: transparent;
+  }
+
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list.boxed-list,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) list.content,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) .card,
+  window.background.csd:not(#desktopwindow):not(#ding-widget-window):not(#testwindow):not(#errorstate):not(.chromium) card {
+    background-color: #ffffff;
+  }
+
+  :root {
+    --dialog-bg-color: #ffffff;
+    --popover-bg-color: #ffffff;
+  }
+
+  dialog-host > dialog sheet,
+  dialog > sheet,
+  bottom-sheet > sheet,
+  window.dialog.background.csd,
+  window.dialog.background.csd:backdrop {
+    background-color: #ffffff;
+    background-image: none;
+  }
+
+  popover > contents,
+  popover > arrow,
+  popover.background > contents,
+  popover.background > arrow,
+  popover.menu > contents,
+  popover.menu > arrow,
+  window.background.csd popover > contents,
+  window.background.csd popover > arrow,
+  window.background.csd popover.menu > contents,
+  window.background.csd popover.menu > arrow {
+    background-color: #ffffff;
+    background-image: none;
+    border: 1px solid rgba(0, 0, 0, 0.12);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  }
+
+  .display-container > mathdisplay,
+  .display-container .history-view {
+    background-color: #ffffff;
+  }
+}
+
+window.background.csd > headerbar.header-bar.titlebar {
+  padding: 0 12px;
+}
+
+.nautilus-list-view listview.view > row:nth-child(odd):not(:disabled) {
+  background-image: none;
+}
+
+@media (prefers-contrast: more) {
+  .display-container .history-view {
+    border-bottom-color: @borders;
+  }
+}
