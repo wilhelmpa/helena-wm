@@ -986,6 +986,39 @@ int32_t set_layout(const Arg *arg) {
 	return 0;
 }
 
+int32_t set_workspace_name(const Arg *arg) {
+	if (!arg || arg->i < 1 || arg->i >= 32)
+		return 0;
+
+	char clean[64] = {0};
+	if (arg->v2) {
+		const char *src = arg->v2;
+		while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n')
+			src++;
+		size_t out = 0;
+		for (; *src && out + 1 < sizeof(clean); src++) {
+			char ch = (*src == '\r' || *src == '\n') ? ' ' : *src;
+			clean[out++] = ch;
+		}
+		while (out > 0 && clean[out - 1] == ' ')
+			out--;
+		clean[out] = '\0';
+	}
+
+	Monitor *m;
+	wl_list_for_each(m, &server.monitors, link) {
+		bool match = !arg->v || arg->v[0] == '\0' || strcmp(arg->v, "*") == 0 ||
+					 (m->wlr_output && m->wlr_output->name &&
+					  strcmp(m->wlr_output->name, arg->v) == 0);
+		if (!match)
+			continue;
+		snprintf(m->workspace_names[arg->i], sizeof(m->workspace_names[arg->i]),
+				 "%s", clean);
+		workspace_overview_refresh_labels(m);
+	}
+	return 0;
+}
+
 int32_t set_key_mode(const Arg *arg) {
 	snprintf(server.key_mode.mode, sizeof(server.key_mode.mode), "%.27s",
 			 arg->v);

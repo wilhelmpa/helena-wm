@@ -4591,6 +4591,10 @@ impl AppState {
 
         self.menu.shell_config.remap_workspace_names(connector, &remap);
         save_shell_config(&self.menu.shell_config);
+        crate::system::sync_all_workspace_names_to_wm(
+            &self.menu.shell_config,
+            &[connector.to_string()],
+        );
 
         let prev_focused_mon = self
             .monitors_data
@@ -5691,6 +5695,7 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
         BgMessage::MonitorUpdate(mons) => {
             let prev_sd_len = state.show_desktop_tags.len();
             let mut any_changed = false;
+            let mut added_mons = Vec::new();
             for m in mons {
                 state.show_desktop_tags.retain(|conn, (_, dt, _, created_at)| {
                     if conn != &m.name || created_at.elapsed() < Duration::from_millis(450) {
@@ -5699,9 +5704,13 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
                     let on_dt = m.tags.iter().filter(|t| t.is_active).collect::<Vec<_>>();
                     on_dt.len() == 1 && on_dt[0].index == *dt && on_dt[0].client_count == 0
                 });
+                let is_new = !state.monitors_data.contains_key(&m.name);
                 let changed = state.monitors_data.get(&m.name) != Some(&m);
                 if changed {
                     any_changed = true;
+                    if is_new {
+                        added_mons.push(m.name.clone());
+                    }
                     for b in &mut state.bars {
                         if b.connector == m.name {
                             b.dirty = true;
@@ -5709,6 +5718,12 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
                     }
                     state.monitors_data.insert(m.name.clone(), m);
                 }
+            }
+            if !added_mons.is_empty() {
+                crate::system::sync_all_workspace_names_to_wm(
+                    &state.menu.shell_config,
+                    &added_mons,
+                );
             }
             if any_changed || state.show_desktop_tags.len() != prev_sd_len {
                 if any_changed && state.menu.kind == Some(MenuKind::Display) {
@@ -6160,6 +6175,9 @@ fn main() {
     text_engine.set_font_weight(menu_state.shell_config.font_weight);
     crate::icons::set_icon_scale_pct(menu_state.shell_config.icon_scale);
     crate::icons::set_app_icon_scale_pct(menu_state.shell_config.app_icon_scale);
+
+    let init_mon_names: Vec<String> = initial_monitors.keys().cloned().collect();
+    crate::system::sync_all_workspace_names_to_wm(&menu_state.shell_config, &init_mon_names);
 
     let mut state = AppState {
         registry_state: RegistryState::new(&globals),

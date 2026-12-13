@@ -33,7 +33,7 @@ Instead of gluing together separate compositor patches, third-party bars, and he
 - **Single Event-Driven Rust Shell (`shell/`):** Built around `calloop`, `smithay-client-toolkit`, `tiny-skia`, `cosmic-text`, and `resvg` — zero Electron, WebView, or heavy toolkit runtime inside the shell.
 - **Zero-Poll Wayland & IPC Sync:** Subscribes to `helena-msg watch` event streams and paces redraws strictly via `wl_surface::frame` callbacks (`frame_pending`), keeping idle CPU near `0%`.
 - **Dirty-Tile Swizzle & Canvas Reuse:** Reuses offscreen `cached_canvas` surfaces and updates Wayland SHM buffers incrementally with tile-level damage bitmasks (`rgba_pm_to_bgra_tiles`) rather than re-copying full 4K frames.
-- **Integrated MangoWM Fork (`compositor/`):** Bar-edge-aware minimize animations (`minimize_direction`) and work-area-fitted 3×3 workspace overview (`overview-workarea`) live directly in C source as `helena-wm` & `helena-msg` — no fragile external patches.
+- **Integrated MangoWM Fork (`compositor/`):** Bar-edge-aware minimize animations (`minimize_direction`), edge-to-edge pixel-perfect 3×3 workspace overview (`wsov_work_area`, bar excluded from individual cells while kept visible on screen unless auto-hidden), and native per-monitor workspace name pill badges synced live via `set_workspace_name` IPC (`helena-wm` & `helena-msg`) — zero external patches required.
 - **Non-Blocking Background I/O & Memory Cap:** NetworkManager, PipeWire, `.ics` calendars, IMAP checks, DRM/DDC-CI probes, and thumbnailing run on dedicated background workers; `mallopt(M_ARENA_MAX, 2)` caps allocator arenas under dual-4K HiDPI workloads.
 - **Zero Cursor-Warp Interactions:** Window minimize and **Show Desktop** preserve exact cursor position across multi-monitor setups.
 

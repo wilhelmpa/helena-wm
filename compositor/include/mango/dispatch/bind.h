@@ -75,6 +75,7 @@ int32_t spawn_on_empty(const Arg *arg);
 int32_t set_key_mode(const Arg *arg);
 int32_t switch_keyboard_layout(const Arg *arg);
 int32_t set_layout(const Arg *arg);
+int32_t set_workspace_name(const Arg *arg);
 int32_t switch_layout(const Arg *arg);
 int32_t set_master_factor(const Arg *arg);
 int32_t quit(const Arg *arg);

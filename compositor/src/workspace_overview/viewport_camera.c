@@ -520,6 +520,45 @@ void wsov_apply_camera(double progress) {
 		}
 	}
 	wsov_layout_live_projection();
+	for (int i = 0; i < wsov.cell_count; i++) {
+		struct wsov_cell *cell = &wsov.cells[i];
+		if (!cell->label || !cell->label->scene)
+			continue;
+		struct wlr_box cell_box = wsov_cell_layout_box(cell);
+		int content_w = MANGO_MAX(
+			1,
+			(int)lround(MANGO_MAX(1, cell_box.width - 2 * wsov_border_width()) *
+						view.scale_x));
+		int content_h = MANGO_MAX(
+			1,
+			(int)lround(MANGO_MAX(1, cell_box.height - 2 * wsov_border_width()) *
+						view.scale_y));
+		int border_w =
+			wsov_border_width() > 0
+				? MANGO_MAX(1, (int)lround(wsov_border_width() *
+										   fmin(view.scale_x, view.scale_y)))
+				: 0;
+		int frame_x = (int)lround((cell_box.x - view.x) * view.scale_x);
+		int frame_y = (int)lround((cell_box.y - view.y) * view.scale_y);
+		int lx = frame_x + border_w + 10;
+		int ly = frame_y + border_w + 10;
+		int lw = cell->label->logical_width;
+		int lh = cell->label->logical_height;
+		struct wlr_box vis = {0};
+		bool show = !wsov.closing && progress >= 0.35 && lw > 0 && lh > 0 &&
+					lw + 20 <= content_w && lh + 20 <= content_h &&
+					wsov_intersect_monitor(lx, ly, lw, lh, &vis) &&
+					vis.width == lw && vis.height == lh;
+		wlr_scene_node_set_enabled(&cell->label->scene->node, show);
+		if (show) {
+			wlr_scene_node_set_position(&cell->label->scene->node, lx, ly);
+			wlr_scene_node_raise_to_top(&cell->label->scene->node);
+		}
+	}
+	if (wsov.drop_fill && wsov.drop_indicator_visible)
+		wlr_scene_node_raise_to_top(&wsov.drop_fill->node);
+	if (wsov.drag_tree)
+		wlr_scene_node_raise_to_top(&wsov.drag_tree->node);
 	if (!wsov.closing)
 		wsov_render_dirty_cells(false);
 	wlr_output_schedule_frame(wsov.mon->wlr_output);

@@ -150,6 +150,7 @@ struct wsov_cell {
 	struct wlr_scene_rect *border[4];
 	struct wlr_scene_buffer *contents;
 	struct wlr_scene_buffer *foreground;
+	MangoJumpLabel *label;
 	struct wlr_buffer *contents_buffers[2];
 	struct wlr_buffer *foreground_buffers[2];
 	uint64_t contents_render_frame;
@@ -311,7 +312,7 @@ struct wsov_background_effects *
 wsov_background_effects_create(struct wlr_scene_tree *parent, int width,
 							   int height);
 void wsov_background_effects_update(struct wsov_background_effects *effects,
-									int width, int height);
+									int x, int y, int width, int height);
 void wsov_background_effects_destroy(struct wsov_background_effects *effects);
 
 bool wsov_retain_texture(struct wsov_render_resources *resources,
@@ -334,6 +335,7 @@ void wsov_set_rect_color(struct wlr_scene_rect *rect, const float color[4]);
 bool wsov_create_drop_indicator(void);
 struct wsov_cell *wsov_cell_for_tag(uint32_t tag);
 struct wlr_box wsov_cell_layout_box(const struct wsov_cell *cell);
+void wsov_update_cell_label(struct wsov_cell *cell);
 bool wsov_scrolls_horizontally(void);
 bool wsov_scrolls_vertically(void);
 int wsov_border_width(void);

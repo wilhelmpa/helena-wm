@@ -44,6 +44,18 @@ void wsov_update_styles_tags(uint32_t tags) {
 														 : config.bordercolor);
 			}
 		}
+		if (cell->label) {
+			if (config.focuscolor[3] > 0.05f &&
+				(config.focuscolor[0] + config.focuscolor[1] +
+				 config.focuscolor[2]) > 0.05f) {
+				cell->label->focus_bg_color[0] = config.focuscolor[0];
+				cell->label->focus_bg_color[1] = config.focuscolor[1];
+				cell->label->focus_bg_color[2] = config.focuscolor[2];
+				cell->label->focus_bg_color[3] = 0.90f;
+			}
+			mango_jump_label_node_set_focus(cell->label, focused);
+			wlr_scene_node_raise_to_top(&cell->label->scene->node);
+		}
 	}
 	if (wsov.drop_fill) {
 		wsov_set_rect_color(wsov.drop_fill, config.dropcolor);

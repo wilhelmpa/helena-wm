@@ -385,35 +385,37 @@ int wsov_grid_cols(int count) {
 	return MANGO_MAX(1, (int)ceil(sqrt((double)MANGO_MAX(1, count))));
 }
 
+void wsov_update_cell_label(struct wsov_cell *cell) {
+	if (!cell || !cell->label || !wsov.mon)
+		return;
+	char text[80];
+	if (cell->tag >= 1 && cell->tag < 32 &&
+		wsov.mon->workspace_names[cell->tag][0] != '\0') {
+		snprintf(text, sizeof(text), "%u · %s", cell->tag,
+				 wsov.mon->workspace_names[cell->tag]);
+	} else {
+		snprintf(text, sizeof(text), "%u", cell->tag);
+	}
+	mango_jump_label_node_update(cell->label, text, (float)wsov_output_scale());
+}
+
 void wsov_layout_grid_cells(void) {
 	int n = wsov.cell_count;
 	int cols = wsov_grid_cols(n);
 	int rows = (n + cols - 1) / cols;
-	int gap = config.workspace_overview_gap;
+	int gap = MANGO_MAX(0, config.workspace_overview_gap);
 	struct wlr_box work = wsov_work_area();
-	int pad = MANGO_MAX(0, gap);
-	int avail_w = MANGO_MAX(1, work.width - 2 * pad);
-	int avail_h = MANGO_MAX(1, work.height - 2 * pad);
-	double aspect = (double)work.width / MANGO_MAX(1, work.height);
-	int cell_w = MANGO_MAX(1, (avail_w - (cols - 1) * gap) / cols);
-	int cell_h = (int)lround(cell_w / aspect);
-	int max_cell_h = MANGO_MAX(1, (avail_h - (rows - 1) * gap) / rows);
-	if (cell_h > max_cell_h) {
-		cell_h = max_cell_h;
-		cell_w = (int)lround(cell_h * aspect);
-	}
+	int min_dim = 2 * wsov_border_width() + 1;
+
 	if (n == 1) {
-		int max_single_w =
-			MANGO_MIN(avail_w, MANGO_MAX(1, (int)lround(avail_w * 0.9)));
-		if (cell_w > max_single_w) {
-			cell_w = max_single_w;
-			cell_h = MANGO_MAX(1, (int)lround(cell_w / aspect));
-		}
+		wsov_set_cell_box(&wsov.cells[0], work.x, work.y,
+						  MANGO_MAX(min_dim, work.width),
+						  MANGO_MAX(min_dim, work.height));
+		return;
 	}
-	cell_w = MANGO_MAX(2 * wsov_border_width() + 1, cell_w);
-	cell_h = MANGO_MAX(2 * wsov_border_width() + 1, cell_h);
-	int grid_h = rows * cell_h + (rows - 1) * gap;
-	int grid_y = work.y + pad + MANGO_MAX(0, (avail_h - grid_h) / 2);
+
+	int inner_w = MANGO_MAX(cols * min_dim, work.width - (cols - 1) * gap);
+	int inner_h = MANGO_MAX(rows * min_dim, work.height - (rows - 1) * gap);
 
 	for (int i = 0; i < n; i++) {
 		int col = i % cols;
@@ -421,11 +423,22 @@ void wsov_layout_grid_cells(void) {
 		int row_start = row * cols;
 		int row_end = MANGO_MIN(row_start + cols, n);
 		int row_len = row_end - row_start;
-		int row_w = row_len * cell_w + (row_len - 1) * gap;
-		int row_x = work.x + pad + MANGO_MAX(0, (avail_w - row_w) / 2);
-		int sx = row_x + col * (cell_w + gap);
-		int sy = grid_y + row * (cell_h + gap);
-		wsov_set_cell_box(&wsov.cells[i], sx, sy, cell_w, cell_h);
+		int y0 = work.y + row * gap + (row * inner_h) / rows;
+		int y1 = work.y + row * gap + ((row + 1) * inner_h) / rows;
+		int ch = MANGO_MAX(min_dim, y1 - y0);
+
+		if (row_len == cols) {
+			int x0 = work.x + col * gap + (col * inner_w) / cols;
+			int x1 = work.x + col * gap + ((col + 1) * inner_w) / cols;
+			int cw = MANGO_MAX(min_dim, x1 - x0);
+			wsov_set_cell_box(&wsov.cells[i], x0, y0, cw, ch);
+		} else {
+			int cw = MANGO_MAX(min_dim, inner_w / cols);
+			int row_w = row_len * cw + (row_len - 1) * gap;
+			int row_x = work.x + MANGO_MAX(0, (work.width - row_w) / 2);
+			wsov_set_cell_box(&wsov.cells[i], row_x + col * (cw + gap), y0, cw,
+							  ch);
+		}
 	}
 }
 
@@ -511,6 +524,10 @@ void wsov_destroy_cells(void) {
 			wlr_scene_node_destroy(&cell->foreground->node);
 		wsov_release_cell_buffers(cell);
 		mango_dim_node_destroy(cell->dim);
+		if (cell->label) {
+			mango_jump_label_node_destroy(cell->label);
+			cell->label = NULL;
+		}
 		if (cell->frame)
 			wlr_scene_node_destroy(&cell->frame->node);
 		for (int j = 0; j < 4; j++) {
@@ -563,6 +580,27 @@ bool wsov_create_cells(void) {
 		return false;
 	}
 
+	float focus_r = 0.37f, focus_g = 0.51f, focus_b = 0.67f;
+	if (config.focuscolor[3] > 0.05f &&
+		(config.focuscolor[0] + config.focuscolor[1] + config.focuscolor[2]) >
+			0.05f) {
+		focus_r = config.focuscolor[0];
+		focus_g = config.focuscolor[1];
+		focus_b = config.focuscolor[2];
+	}
+	DecorateDrawData label_style = {
+		.fg_color = {0.95f, 0.96f, 0.98f, 0.96f},
+		.bg_color = {0.07f, 0.09f, 0.13f, 0.78f},
+		.focus_fg_color = {1.0f, 1.0f, 1.0f, 1.0f},
+		.focus_bg_color = {focus_r, focus_g, focus_b, 0.90f},
+		.border_color = {1.0f, 1.0f, 1.0f, 0.22f},
+		.border_width = 1,
+		.corner_radius = 8,
+		.padding_x = 10,
+		.padding_y = 4,
+		.font_desc = "Sans Bold 11",
+	};
+
 	int index = 0;
 	for (int tag = 1; tag <= config.tag_num; tag++) {
 		if (!(occupied & wsov_tag_bit((uint32_t)tag)))
@@ -579,12 +617,14 @@ bool wsov_create_cells(void) {
 		cell->contents = wlr_scene_buffer_create(wsov.root, NULL);
 		cell->foreground = wlr_scene_buffer_create(wsov.root, NULL);
 		cell->dim = mango_dim_node_create(wsov.root, (float[4]){0, 0, 0, 0});
+		cell->label = mango_jump_label_node_create(wsov.root, label_style);
 		if (!cell->frame || !cell->contents || !cell->border[0] ||
 			!cell->border[1] || !cell->border[2] || !cell->border[3] ||
-			!cell->foreground || !cell->dim) {
+			!cell->foreground || !cell->dim || !cell->label) {
 			free(snapshot);
 			return false;
 		}
+		wsov_update_cell_label(cell);
 	}
 
 	wsov_layout_cells();

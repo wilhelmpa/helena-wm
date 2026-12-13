@@ -106,6 +106,7 @@ struct Monitor {
 	struct wlr_color_transform
 		*icc_transform; /* ICC transform loaded from the ICC file. */
 	char icc_path[PATH_MAX];
+	char workspace_names[32][64];
 };
 
 struct Pertag {

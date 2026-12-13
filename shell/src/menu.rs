@@ -7550,6 +7550,11 @@ impl MenuState {
                     .unwrap_or("")
                     .to_string();
                 save_shell_config(&self.shell_config);
+                crate::system::sync_workspace_name_to_wm(
+                    &mon,
+                    self.ws_edit_tag,
+                    &self.ws_name_input,
+                );
                 self.session_feedback = Some(format!("Workspace {} saved", self.ws_edit_tag));
                 MenuEventResult::ApplyBarLayout
             }
@@ -7558,6 +7563,7 @@ impl MenuState {
                 self.ws_name_input.clear();
                 self.shell_config.set_workspace_name(&mon, self.ws_edit_tag, "");
                 save_shell_config(&self.shell_config);
+                crate::system::sync_workspace_name_to_wm(&mon, self.ws_edit_tag, "");
                 self.session_feedback = Some(format!("Workspace {} cleared", self.ws_edit_tag));
                 MenuEventResult::ApplyBarLayout
             }

@@ -111,6 +111,58 @@ pub fn mmsg_dispatch_sync(args: &[&str]) {
         .status();
 }
 
+/// Format a sanitized `set_workspace_name` compositor IPC dispatcher argument.
+pub fn format_set_workspace_name_arg(connector: &str, tag: i32, name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| match c {
+            ',' | '\r' | '\n' => ' ',
+            _ => c,
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(48)
+        .collect::<String>()
+        .trim()
+        .to_string();
+    format!("set_workspace_name,{connector},{tag},{clean}")
+}
+
+/// Sync a single per-monitor workspace label to the Helena compositor.
+pub fn sync_workspace_name_to_wm(connector: &str, tag: i32, name: &str) {
+    if connector.is_empty() || !(1..=31).contains(&tag) {
+        return;
+    }
+    let arg = format_set_workspace_name_arg(connector, tag, name);
+    mmsg_dispatch(&[&arg]);
+}
+
+/// Sync all configured workspace labels (tags 1..=9) for the given monitors asynchronously.
+pub fn sync_all_workspace_names_to_wm(cfg: &ShellConfig, monitors: &[String]) {
+    if monitors.is_empty() {
+        return;
+    }
+    let mut args = Vec::with_capacity(monitors.len() * 9);
+    for mon in monitors {
+        if mon.is_empty() {
+            continue;
+        }
+        for tag in 1..=9 {
+            let name = cfg.workspace_name(mon, tag).unwrap_or("");
+            args.push(format_set_workspace_name_arg(mon, tag, name));
+        }
+    }
+    if args.is_empty() {
+        return;
+    }
+    std::thread::spawn(move || {
+        for arg in args {
+            mmsg_dispatch_sync(&[&arg]);
+        }
+    });
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct ClientInfo {
     pub id: i64,
@@ -4678,6 +4730,19 @@ mod tests {
         assert_eq!(cfg.workspace_name("DP-3", 2), Some("Brave"));
         assert_eq!(cfg.workspace_name("DP-3", 3), Some("Mail"));
         assert_eq!(cfg.workspace_name("DP-3", 4), None);
+    }
+
+    #[test]
+    fn test_format_set_workspace_name_arg() {
+        use super::format_set_workspace_name_arg;
+        assert_eq!(
+            format_set_workspace_name_arg("DP-3", 2, " Code, AI\n "),
+            "set_workspace_name,DP-3,2,Code  AI"
+        );
+        assert_eq!(
+            format_set_workspace_name_arg("DP-2", 5, ""),
+            "set_workspace_name,DP-2,5,"
+        );
     }
 
     #[test]

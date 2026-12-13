@@ -404,11 +404,11 @@ if [ "$INSTALL_SESSION" -eq 1 ]; then
   as_root install -m 0755 "$REPO_DIR/session/helena-session" /usr/local/bin/helena-session
   as_root install -m 0644 "$REPO_DIR/session/helena.desktop" /usr/share/wayland-sessions/helena.desktop
 
-  as_root rm -rf /usr/local/share/helena/scripts /usr/local/share/helena/defaults /usr/local/share/helena/wallpapers /usr/local/share/helena/dotfiles
-  as_root cp -a "$REPO_DIR/scripts" /usr/local/share/helena/scripts
-  as_root cp -a "$REPO_DIR/session/defaults" /usr/local/share/helena/defaults
-  as_root cp -a "$REPO_DIR/assets/wallpapers" /usr/local/share/helena/wallpapers
-  as_root cp -a "$REPO_DIR/assets/dotfiles" /usr/local/share/helena/dotfiles
+  as_root mkdir -p /usr/local/share/helena/scripts /usr/local/share/helena/defaults /usr/local/share/helena/wallpapers /usr/local/share/helena/dotfiles
+  as_root cp -aT "$REPO_DIR/scripts" /usr/local/share/helena/scripts
+  as_root cp -aT "$REPO_DIR/session/defaults" /usr/local/share/helena/defaults
+  as_root cp -aT "$REPO_DIR/assets/wallpapers" /usr/local/share/helena/wallpapers
+  as_root cp -aT "$REPO_DIR/assets/dotfiles" /usr/local/share/helena/dotfiles
   set_manifest_var "INSTALLED_SESSION" "1"
 
   CFG_DIR="$HOME/.config/helena"

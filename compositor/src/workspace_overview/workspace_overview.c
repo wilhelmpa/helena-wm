@@ -82,9 +82,11 @@ wsov_background_effects_create(struct wlr_scene_tree *parent, int width,
 }
 
 void wsov_background_effects_update(struct wsov_background_effects *effects,
-									int width, int height) {
-	if (effects && effects->blur)
+									int x, int y, int width, int height) {
+	if (effects && effects->blur) {
+		wlr_scene_node_set_position(&effects->blur->node, x, y);
 		wlr_scene_blur_set_size(effects->blur, width, height);
+	}
 }
 
 void wsov_background_effects_destroy(struct wsov_background_effects *effects) {
@@ -107,8 +109,10 @@ wsov_background_effects_create(struct wlr_scene_tree *parent, int width,
 }
 
 void wsov_background_effects_update(struct wsov_background_effects *effects,
-									int width, int height) {
+									int x, int y, int width, int height) {
 	(void)effects;
+	(void)x;
+	(void)y;
 	(void)width;
 	(void)height;
 }
@@ -370,16 +374,42 @@ bool workspace_overview_pointer_is_pressed(void) {
 void wsov_update_root_geometry(Monitor *m) {
 	if (!wsov.root || !m)
 		return;
+	struct wlr_box work =
+		(wsov.mon == m) ? wsov_work_area() : (struct wlr_box){0};
+	if (work.width <= 0 || work.height <= 0) {
+		if (m->w.width > 0 && m->w.height > 0) {
+			work = (struct wlr_box){
+				.x = m->w.x - m->m.x,
+				.y = m->w.y - m->m.y,
+				.width = m->w.width,
+				.height = m->w.height,
+			};
+		} else {
+			work = (struct wlr_box){0, 0, m->m.width, m->m.height};
+		}
+	}
 	wlr_scene_node_set_position(&wsov.root->node, m->m.x, m->m.y);
-	wsov_background_effects_update(wsov.background_effects, m->m.width,
-								   m->m.height);
+	wsov_background_effects_update(wsov.background_effects, work.x, work.y,
+								   work.width, work.height);
 	if (wsov.background) {
-		wlr_scene_rect_set_size(wsov.background, m->m.width, m->m.height);
+		wlr_scene_node_set_position(&wsov.background->node, work.x, work.y);
+		wlr_scene_rect_set_size(wsov.background, work.width, work.height);
 		const float *color = wsov.background_effects
 								 ? (float[4]){0.0f, 0.0f, 0.0f, 0.0f}
 								 : config.rootcolor;
 		wlr_scene_rect_set_color(wsov.background, color);
 	}
+}
+
+void workspace_overview_refresh_labels(Monitor *m) {
+	if (!workspace_overview_is_active_on(m))
+		return;
+	struct wsov_state *previous = wsov_enter_state(m);
+	for (int i = 0; i < wsov.cell_count; i++)
+		wsov_update_cell_label(&wsov.cells[i]);
+	wsov_apply_camera(wsov.progress);
+	wlr_output_schedule_frame(m->wlr_output);
+	wsov_leave_state(previous);
 }
 
 bool wsov_open(Monitor *m, WorkspaceOverviewLayout layout) {

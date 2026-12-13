@@ -712,6 +712,11 @@ FuncType parse_func_name(char *func_name, Arg *arg, char *arg_value,
 	} else if (strcmp(func_name, "setlayout") == 0) {
 		func = set_layout;
 		(*arg).v = strdup(arg_value);
+	} else if (strcmp(func_name, "set_workspace_name") == 0) {
+		func = set_workspace_name;
+		(*arg).v = strdup(arg_value ? arg_value : "");
+		(*arg).i = atoi(arg_value2 ? arg_value2 : "0");
+		(*arg).v2 = strdup(arg_value3 ? arg_value3 : "");
 	} else if (strcmp(func_name, "switch_layout") == 0) {
 		func = switch_layout;
 	} else if (strcmp(func_name, "togglefloating") == 0) {
