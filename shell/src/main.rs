@@ -23,14 +23,15 @@ use crate::capture::{
 use crate::desktop::{start_desktop_watcher, DesktopClickOutcome, DesktopState};
 use crate::gamma::GammaManager;
 use crate::menu::{
-    BgMessage, MenuAnchor, MenuEventResult, MenuKind, MenuState, MENU_MARGIN_SIDE,
+    BgMessage, MenuAnchor, MenuEventResult, MenuKind, MenuState, PolkitPromptState, MENU_MARGIN_SIDE,
 };
 use crate::render::{Canvas, TextEngine};
 use crate::system::{
     apply_mango_geometry_config, apply_mango_window_style, bar_float_margin, bar_thickness,
     control_media, format_clock, get_all_clients, get_all_monitors, is_dnd_enabled, launch_app,
-    load_desktop_apps, match_app_for_client, match_media_player_client, mmsg_dispatch,
-    mmsg_dispatch_sync, read_all_media_statuses, read_audio_label, read_fan_state, run_capture,
+    load_desktop_apps, map_audio_streams_to_workspaces, match_app_for_client,
+    match_media_player_client, mmsg_dispatch, mmsg_dispatch_sync, read_all_media_statuses,
+    read_audio_active_streams, read_audio_label, read_fan_state, run_capture,
     running_mango_supports_minimize_direction, save_shell_config, script_path,
     select_media_for_key, select_media_for_monitor, sync_mango_minimize_direction, BarEdge,
     BarStyle, ClientInfo, MediaStatus, MonitorState,
@@ -2245,12 +2246,20 @@ impl AppState {
         } else {
             None
         };
+        let saved_polkit = if kind == MenuKind::Polkit {
+            self.menu.polkit_prompt.take()
+        } else {
+            None
+        };
         self.close_menu();
         if saved_target.is_some() {
             self.menu.dock_target = saved_target;
         }
         if saved_desktop_path.is_some() {
             self.menu.desktop_target_path = saved_desktop_path;
+        }
+        if saved_polkit.is_some() {
+            self.menu.polkit_prompt = saved_polkit;
         }
         self.close_capture();
         if kind == MenuKind::Display {
@@ -2338,7 +2347,9 @@ impl AppState {
                         kind.anchor(),
                     )
                 };
-                let raw_x = if anc.contains(Anchor::LEFT) {
+                let raw_x = if kind == MenuKind::Polkit {
+                    (mon_w - (w as i32)) / 2
+                } else if anc.contains(Anchor::LEFT) {
                     ml
                 } else if anc.contains(Anchor::RIGHT) {
                     mon_w - (w as i32) - mr
@@ -2347,7 +2358,11 @@ impl AppState {
                 };
                 let cap_x = raw_x.clamp(0, (mon_w - 1).max(0));
                 let cap_w = (w as i32).clamp(1, (mon_w - cap_x).max(1));
-                let (cap_y, cap_h) = if kind != MenuKind::DesktopContext && edge == BarEdge::Bottom {
+                let (cap_y, cap_h) = if kind == MenuKind::Polkit {
+                    let cy = ((mon_h - (h as i32)) / 2).clamp(0, (mon_h - 1).max(0));
+                    let ch = (h as i32).clamp(1, (mon_h - cy).max(1));
+                    (cy, ch)
+                } else if kind != MenuKind::DesktopContext && edge == BarEdge::Bottom {
                     // Capture full column above bottom bar so dynamically growing menus (Audio/Calendar) slice 1:1
                     let col_h = (mon_h - mb).min(760).max(h as i32).min(mon_h);
                     let cy = (mon_h - mb - col_h).clamp(0, (mon_h - 1).max(0));
@@ -2458,6 +2473,18 @@ impl AppState {
                     mlayer.set_anchor(anc);
                     mlayer.set_margin(mt, mr, mb, ml);
                 }
+            } else if kind == MenuKind::Polkit {
+                let (mon_w, mon_h) = self
+                    .bars
+                    .iter()
+                    .find(|b| Some(&b.output) == target_output.as_ref())
+                    .and_then(|b| self.monitors_data.get(&b.connector))
+                    .map(|m| (m.width.max(1), m.height.max(1)))
+                    .unwrap_or((1920, 1280));
+                let left = ((mon_w - w as i32) / 2).max(8);
+                let top = ((mon_h - h as i32) / 2).max(8);
+                mlayer.set_anchor(Anchor::TOP | Anchor::LEFT);
+                mlayer.set_margin(top, 0, 0, left);
             } else {
                 let (anc, mt, mr, mb, ml) = Self::menu_layer_anchor_margin(
                     edge,
@@ -2538,6 +2565,10 @@ impl AppState {
                 wb.destroy();
             }
             cap.frame.destroy();
+        }
+        if self.menu.kind == Some(MenuKind::Polkit) && self.menu.polkit_prompt.is_some() {
+            self.menu.respond_polkit(false);
+            self.menu.polkit_prompt = None;
         }
         self.menu.close();
         if let Some(mo) = self.menu_overlay.take() {
@@ -3262,6 +3293,45 @@ impl AppState {
             }
             "capture" => {
                 self.open_capture(None);
+            }
+            "polkit-prompt" => {
+                let json_raw = raw.trim_start().strip_prefix("polkit-prompt").unwrap_or("").trim();
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_raw) {
+                    let prompt = PolkitPromptState {
+                        reply_sock: val.get("reply_sock").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        cookie: val.get("cookie").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        message: val.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        user: val.get("user").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        prompt: val.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        error: val.get("error").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        echo_on: val.get("echo_on").and_then(|v| v.as_bool()).unwrap_or(false),
+                        input: String::new(),
+                        responded: false,
+                    };
+                    if self.menu.polkit_prompt.is_some() {
+                        self.menu.respond_polkit(false);
+                    }
+                    self.menu.polkit_prompt = Some(prompt);
+                    self.open_menu(MenuKind::Polkit, None);
+                }
+            }
+            "polkit-cancel" => {
+                let cookie = raw.trim_start().strip_prefix("polkit-cancel").unwrap_or("").trim();
+                if self.menu.kind == Some(MenuKind::Polkit)
+                    && self
+                        .menu
+                        .polkit_prompt
+                        .as_ref()
+                        .map(|p| cookie.is_empty() || p.cookie == cookie)
+                        .unwrap_or(false)
+                {
+                    if let Some(ref mut p) = self.menu.polkit_prompt {
+                        p.responded = true;
+                        p.input.clear();
+                    }
+                    self.menu.polkit_prompt = None;
+                    self.close_menu();
+                }
             }
             "minimize" => {
                 let cid = parts.get(1).and_then(|s| s.parse::<i64>().ok());
@@ -6207,13 +6277,17 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
             }
         }
         BgMessage::BtrfsLoaded(st) => {
+            let reopen = state.menu.reopen_btrfs_after_unlock;
+            state.menu.reopen_btrfs_after_unlock = false;
             state.status.has_btrfs = st.present;
             state.status.btrfs_label = st.usage.short_label.clone();
             state.menu.hw_caps.has_btrfs = st.present;
             state.menu.btrfs_state = st;
             state.mark_all_bars_dirty();
             state.redraw_dirty_bars();
-            if state.menu.kind == Some(MenuKind::Btrfs) {
+            if reopen && state.menu.kind.is_none() && !state.menu.btrfs_state.needs_auth {
+                state.open_menu(MenuKind::Btrfs, None);
+            } else if state.menu.kind == Some(MenuKind::Btrfs) {
                 state.redraw_menu();
             }
         }
@@ -6230,6 +6304,37 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
             state.redraw_dirty_bars();
             if state.menu.kind == Some(MenuKind::Btrfs) {
                 state.redraw_menu();
+            }
+        }
+        BgMessage::AudioWorkspaces(set) => {
+            if state.status.audio_workspaces != set {
+                state.status.audio_workspaces = set;
+                state.mark_all_bars_dirty();
+                state.redraw_dirty_bars();
+            }
+        }
+        BgMessage::PolkitPrompt(prompt) => {
+            if state.menu.polkit_prompt.is_some() {
+                state.menu.respond_polkit(false);
+            }
+            state.menu.polkit_prompt = Some(prompt);
+            state.open_menu(MenuKind::Polkit, None);
+        }
+        BgMessage::PolkitCancel(cookie) => {
+            if state.menu.kind == Some(MenuKind::Polkit)
+                && state
+                    .menu
+                    .polkit_prompt
+                    .as_ref()
+                    .map(|p| cookie.is_empty() || p.cookie == cookie)
+                    .unwrap_or(false)
+            {
+                if let Some(ref mut p) = state.menu.polkit_prompt {
+                    p.responded = true;
+                    p.input.clear();
+                }
+                state.menu.polkit_prompt = None;
+                state.close_menu();
             }
         }
     }
@@ -6436,7 +6541,7 @@ fn main() {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_read_timeout(Some(Duration::from_millis(150)));
-                        let mut buf = [0u8; 512];
+                        let mut buf = [0u8; 4096];
                         if let Ok(n) = stream.read(&mut buf) {
                             let cmd = String::from_utf8_lossy(&buf[..n]).trim().to_string();
                             if !cmd.is_empty() {
@@ -6540,6 +6645,23 @@ fn main() {
                 }
                 state.mark_all_bars_dirty();
                 state.redraw_dirty_bars();
+            }
+            if sec_ticks == 2 || sec_ticks % 3 == 0 {
+                if let Ok(mut set) = state.inflight_status.lock() {
+                    if set.insert("audio_ws".to_string()) {
+                        let clients_snap = state.clients.clone();
+                        let tx = state.bg_tx.clone();
+                        let inflight = Arc::clone(&state.inflight_status);
+                        thread::spawn(move || {
+                            let streams = read_audio_active_streams();
+                            let mapped = map_audio_streams_to_workspaces(&streams, &clients_snap);
+                            if let Ok(mut s) = inflight.lock() {
+                                s.remove("audio_ws");
+                            }
+                            let _ = tx.send(BgMessage::AudioWorkspaces(mapped));
+                        });
+                    }
+                }
             }
             if sec_ticks % 5 == 0 {
                 state.request_status_refresh("audio");

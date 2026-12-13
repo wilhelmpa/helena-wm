@@ -42,8 +42,8 @@ Requires:       wf-recorder
 Requires:       ddcutil
 Requires:       playerctl
 Requires:       NetworkManager
-Requires:       lxqt-policykit
 Requires:       python3
+Requires:       python3-gobject
 Requires:       ImageMagick
 Requires:       xdg-utils
 Requires:       gtk3

@@ -30,7 +30,26 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
 PY
 }
 
+ensure_polkit_agent() {
+    local agent=""
+    if [ -x "$SCRIPT_DIR/helena-polkit-agent.py" ]; then
+        agent="$SCRIPT_DIR/helena-polkit-agent.py"
+    elif [ -x "/usr/local/share/helena/scripts/helena-polkit-agent.py" ]; then
+        agent="/usr/local/share/helena/scripts/helena-polkit-agent.py"
+    elif command -v helena-polkit-agent >/dev/null 2>&1; then
+        agent="$(command -v helena-polkit-agent)"
+    fi
+    if pgrep -u "$(id -u)" -f "^/usr/libexec/lxqt-policykit-agent" >/dev/null 2>&1; then
+        pkill -u "$(id -u)" -f "^/usr/libexec/lxqt-policykit-agent" 2>/dev/null || true
+        sleep 0.3
+    fi
+    if [ -n "$agent" ] && ! pgrep -u "$(id -u)" -f "python3 .*helena-polkit-agent\.py" >/dev/null 2>&1; then
+        setsid -f python3 "$agent" </dev/null >/dev/null 2>&1 || true
+    fi
+}
+
 start_daemon() {
+    ensure_polkit_agent
     setsid -f "$BIN" "$@" </dev/null >/dev/null 2>&1
 }
 
@@ -49,6 +68,7 @@ arg="${2:-}"
 
 case "$cmd" in
     daemon)
+        ensure_polkit_agent
         if [ -S "$SOCK" ] && send_cmd "" 2>/dev/null; then
             exit 0
         fi
@@ -93,6 +113,7 @@ case "$cmd" in
         fi
         sleep 0.4
         pkill -x helena-shell-rs 2>/dev/null || true
+        pkill -u "$(id -u)" -f "python3 .*helena-polkit-agent\.py" 2>/dev/null || true
         sleep 0.1
         start_daemon --no-restore
         wait_and_send ""

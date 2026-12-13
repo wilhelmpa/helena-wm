@@ -70,6 +70,8 @@ pub enum UiIcon {
     MediaNext,
     Updates,
     Btrfs,
+    Settings,
+    EyeOff,
 }
 
 #[derive(Clone)]
@@ -78,6 +80,10 @@ pub struct CachedIcon {
     pub height: u32,
     pub premul_rgba: Vec<u8>,
 }
+
+pub const ICON_SIZE_BAR: f32 = 15.0;
+pub const ICON_SIZE_MENU: f32 = 14.0;
+pub const ICON_SIZE_BADGE: f32 = 11.0;
 
 static ICON_SCALE_PCT: AtomicU8 = AtomicU8::new(100);
 static APP_ICON_SCALE_PCT: AtomicU8 = AtomicU8::new(100);
@@ -994,6 +1000,59 @@ pub fn draw_icon(canvas: &mut Canvas, icon: UiIcon, cx: f32, cy: f32, size: f32,
                 side.line_to(x1, y1);
                 stroke_path(side, pm);
             }
+        }
+        UiIcon::Settings => {
+            // Crisp 8-tooth gear: center ring + toothed outer contour
+            let teeth = 8usize;
+            let mut outer = PathBuilder::new();
+            let r_in = 5.6f32;
+            let r_out = 8.4f32;
+            for ti in 0..teeth {
+                let base_deg = (ti as f32) * 45.0;
+                let a0 = (base_deg - 15.0) * (PI / 180.0);
+                let a1 = (base_deg - 8.5) * (PI / 180.0);
+                let a2 = (base_deg + 8.5) * (PI / 180.0);
+                let a3 = (base_deg + 15.0) * (PI / 180.0);
+                let p0 = pt(12.0 + r_in * a0.cos(), 12.0 + r_in * a0.sin());
+                let p1 = pt(12.0 + r_out * a1.cos(), 12.0 + r_out * a1.sin());
+                let p2 = pt(12.0 + r_out * a2.cos(), 12.0 + r_out * a2.sin());
+                let p3 = pt(12.0 + r_in * a3.cos(), 12.0 + r_in * a3.sin());
+                if ti == 0 {
+                    outer.move_to(p0.0, p0.1);
+                } else {
+                    outer.line_to(p0.0, p0.1);
+                }
+                outer.line_to(p1.0, p1.1);
+                outer.line_to(p2.0, p2.1);
+                outer.line_to(p3.0, p3.1);
+            }
+            outer.close();
+            if let Some(p) = outer.finish() {
+                pm.fill_path(&p, &fill_soft, FillRule::Winding, Transform::identity(), None);
+                pm.stroke_path(&p, &paint, &stroke, Transform::identity(), None);
+            }
+            stroke_circle_24(12.0, 12.0, 2.6, pm);
+        }
+        UiIcon::EyeOff => {
+            // Clean eye contour + diagonal slash
+            let mut eye = PathBuilder::new();
+            let (e0x, e0y) = pt(2.6, 12.0);
+            let (e1x, e1y) = pt(21.4, 12.0);
+            let (c1x, c1y) = pt(6.8, 5.8);
+            let (c2x, c2y) = pt(17.2, 5.8);
+            let (c3x, c3y) = pt(17.2, 18.2);
+            let (c4x, c4y) = pt(6.8, 18.2);
+            eye.move_to(e0x, e0y);
+            eye.cubic_to(c1x, c1y, c2x, c2y, e1x, e1y);
+            eye.cubic_to(c3x, c3y, c4x, c4y, e0x, e0y);
+            stroke_path(eye, pm);
+            stroke_circle_24(12.0, 12.0, 2.5, pm);
+            let mut slash = PathBuilder::new();
+            let (s0x, s0y) = pt(4.0, 4.0);
+            let (s1x, s1y) = pt(20.0, 20.0);
+            slash.move_to(s0x, s0y);
+            slash.line_to(s1x, s1y);
+            stroke_path(slash, pm);
         }
     }
 }

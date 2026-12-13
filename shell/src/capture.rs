@@ -1,4 +1,4 @@
-use crate::icons::{draw_icon, UiIcon};
+use crate::icons::{draw_icon, UiIcon, ICON_SIZE_MENU};
 use crate::render::{Canvas, TextEngine};
 use crate::system::{home_dir, run_capture, spawn_detached, ClientInfo};
 use crate::theme::{Rgba, Theme};
@@ -247,12 +247,12 @@ impl CaptureState {
                 canvas.stroke_rounded_rect(bx, btn_y, bw, btn_h, 8.0, 1.0, theme.border_focus);
             }
             match (ico, lbl.is_empty()) {
-                (Some(ic), true) => draw_icon(canvas, ic, bx + bw * 0.5, cy, 14.0, fg),
+                (Some(ic), true) => draw_icon(canvas, ic, bx + bw * 0.5, cy, ICON_SIZE_MENU, fg),
                 (Some(ic), false) => {
                     let tw = text.measure_width(lbl, 12.0);
-                    let sx = bx + (bw - (13.0 + 5.0 + tw)) * 0.5;
-                    draw_icon(canvas, ic, sx + 6.5, cy, 13.0, fg);
-                    canvas.draw_text_left(text, lbl, sx + 18.0, cy, 12.0, fg, None);
+                    let sx = bx + (bw - (ICON_SIZE_MENU + 5.0 + tw)) * 0.5;
+                    draw_icon(canvas, ic, sx + ICON_SIZE_MENU * 0.5, cy, ICON_SIZE_MENU, fg);
+                    canvas.draw_text_left(text, lbl, sx + ICON_SIZE_MENU + 5.0, cy, 12.0, fg, None);
                 }
                 (None, _) => {
                     canvas.draw_text_center(text, lbl, bx + bw * 0.5, cy, 12.0, fg, None);

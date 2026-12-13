@@ -2231,6 +2231,8 @@ pub struct ShellConfig {
     #[serde(default)]
     pub auto_restore_session: bool,
     #[serde(default)]
+    pub hidden_apps: Vec<String>,
+    #[serde(default)]
     pub bar_widgets: BarWidgetsConfig,
 }
 
@@ -2313,6 +2315,7 @@ impl Default for ShellConfig {
             apps_grid_view: true,
             apps_grid_labels: true,
             auto_restore_session: false,
+            hidden_apps: Vec::new(),
             bar_widgets: BarWidgetsConfig::default(),
         }
     }
@@ -2329,6 +2332,7 @@ impl ShellConfig {
         def.calendar_ics_urls = std::mem::take(&mut self.calendar_ics_urls);
         def.workspace_names = std::mem::take(&mut self.workspace_names);
         def.auto_restore_session = self.auto_restore_session;
+        def.hidden_apps = std::mem::take(&mut self.hidden_apps);
         *self = def;
     }
 
@@ -5231,6 +5235,232 @@ pub fn launch_btrfs_maintenance_terminal(op: &str) {
     spawn_detached("ghostty", &["-e", "bash", "-lc", &full_cmd]);
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActiveAudioStream {
+    pub pid: u32,
+    pub ancestors: Vec<u32>,
+    pub binary: String,
+    pub media_name: String,
+}
+
+/// Parse active PipeWire audio playback streams from `pw-dump` JSON output.
+pub fn parse_pw_dump_audio_streams(json_raw: &str) -> Vec<ActiveAudioStream> {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_raw) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.as_array() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for obj in arr {
+        let Some(info) = obj.get("info") else {
+            continue;
+        };
+        if info.get("state").and_then(|v| v.as_str()) != Some("running") {
+            continue;
+        }
+        let Some(props) = info.get("props") else {
+            continue;
+        };
+        if props.get("media.class").and_then(|v| v.as_str()) != Some("Stream/Output/Audio") {
+            continue;
+        }
+        let pid = props
+            .get("application.process.id")
+            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or(0);
+        if pid == 0 {
+            continue;
+        }
+        let binary = props
+            .get("application.process.binary")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let media_name = props
+            .get("media.name")
+            .and_then(|v| v.as_str())
+            .or_else(|| props.get("application.name").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        out.push(ActiveAudioStream {
+            pid,
+            ancestors: Vec::new(),
+            binary,
+            media_name,
+        });
+    }
+    out
+}
+
+fn read_proc_ancestors(pid: u32) -> Vec<u32> {
+    let mut ancestors = Vec::new();
+    let mut cur = pid;
+    for _ in 0..8 {
+        if cur <= 1 {
+            break;
+        }
+        let Ok(stat) = fs::read_to_string(format!("/proc/{cur}/stat")) else {
+            break;
+        };
+        let Some(rparen) = stat.rfind(')') else {
+            break;
+        };
+        let rest = &stat[rparen + 1..];
+        let mut fields = rest.split_whitespace();
+        let _state = fields.next();
+        let ppid = fields
+            .next()
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(0);
+        if ppid <= 1 || ppid == cur || ancestors.contains(&ppid) {
+            break;
+        }
+        ancestors.push(ppid);
+        cur = ppid;
+    }
+    ancestors
+}
+
+/// Query currently running audio output streams via `pw-dump` and enrich each with parent PIDs.
+pub fn read_audio_active_streams() -> Vec<ActiveAudioStream> {
+    let Some(raw) = run_capture("pw-dump", &[]) else {
+        return Vec::new();
+    };
+    let mut streams = parse_pw_dump_audio_streams(&raw);
+    for st in &mut streams {
+        st.ancestors = read_proc_ancestors(st.pid);
+    }
+    streams
+}
+
+/// Map active audio streams to `(monitor, tag)` pairs for currently open Wayland clients.
+pub fn map_audio_streams_to_workspaces(
+    streams: &[ActiveAudioStream],
+    clients: &[ClientInfo],
+) -> HashSet<(String, i32)> {
+    let mut out = HashSet::new();
+    for st in streams {
+        let matched_pid: Vec<&ClientInfo> = clients
+            .iter()
+            .filter(|c| {
+                c.pid > 0
+                    && !c.monitor.is_empty()
+                    && (c.pid as u32 == st.pid || st.ancestors.contains(&(c.pid as u32)))
+            })
+            .collect();
+
+        if !matched_pid.is_empty() {
+            let narrowed: Vec<&ClientInfo> = if matched_pid.len() > 1 && !st.media_name.is_empty() {
+                let needle = st.media_name.to_lowercase();
+                let hits: Vec<&ClientInfo> = matched_pid
+                    .iter()
+                    .copied()
+                    .filter(|c| c.title.to_lowercase().contains(&needle))
+                    .collect();
+                if hits.is_empty() {
+                    matched_pid
+                } else {
+                    hits
+                }
+            } else {
+                matched_pid
+            };
+            for c in narrowed {
+                for &tag in &c.tags {
+                    if tag > 0 {
+                        out.insert((c.monitor.clone(), tag));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let bin_low = st.binary.to_lowercase();
+        if bin_low.len() >= 3 {
+            let bin_hits: Vec<&ClientInfo> = clients
+                .iter()
+                .filter(|c| !c.monitor.is_empty() && c.appid.to_lowercase().contains(&bin_low))
+                .collect();
+            if bin_hits.len() == 1 {
+                for &tag in &bin_hits[0].tags {
+                    if tag > 0 {
+                        out.insert((bin_hits[0].monitor.clone(), tag));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn sh_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\"'\"'");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// Launch a terminal workflow to cleanly uninstall or remove a launcher app entry.
+pub fn launch_uninstall_app_terminal(desktop_path: &str, exec_cmd: &str, app_name: &str) {
+    let q_name = sh_quote(app_name);
+    let q_path = sh_quote(desktop_path);
+    let trimmed_exec = exec_cmd.trim();
+    let flatpak_id = if trimmed_exec.starts_with("flatpak run ") {
+        trimmed_exec
+            .split_whitespace()
+            .skip(2)
+            .find(|tok| !tok.starts_with('-'))
+            .map(|s| s.to_string())
+    } else if desktop_path.contains("/flatpak/") {
+        Path::new(desktop_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
+    let cmd_body = if let Some(fp_id) = flatpak_id {
+        let q_id = sh_quote(&fp_id);
+        format!("printf 'Uninstalling Flatpak app: %s (%s)\\n\\n' {q_name} {q_id}; flatpak uninstall {q_id}")
+    } else {
+        let rpm_pkg = if !desktop_path.is_empty() {
+            Command::new("rpm")
+                .args(["-qf", "--qf", "%{NAME}", desktop_path])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty() && !s.contains(' '))
+        } else {
+            None
+        };
+        if let Some(pkg) = rpm_pkg {
+            let q_pkg = sh_quote(&pkg);
+            format!("printf 'Uninstalling system package for %s: %s\\n\\n' {q_name} {q_pkg}; sudo dnf remove {q_pkg}")
+        } else if !desktop_path.is_empty() && desktop_path.contains("/.local/share/applications/") {
+            format!(
+                "printf 'Custom/local shortcut: %s (%s)\\n' {q_name} {q_path}; read -rp 'Remove this local .desktop shortcut? [y/N]: ' ans && case \"$ans\" in [yY]*) rm -f {q_path} && echo 'Removed.';; *) echo 'Cancelled.';; esac"
+            )
+        } else {
+            format!("printf 'No Flatpak or RPM package owns %s for %s.\\n' {q_path} {q_name}; echo 'Please remove or manage it manually.'")
+        }
+    };
+    let full = format!("{cmd_body}; echo ''; read -rp 'Press Enter to close...' _");
+    spawn_detached("ghostty", &["-e", "bash", "-lc", &full]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -5766,5 +5996,90 @@ Metadata, DUP: total=4.00GiB, used=1.55GiB
         assert_eq!(snaps[0].id, 15);
         assert_eq!(snaps[0].date, "2026-12-13 21:00");
         assert_eq!(snaps[1].id, 12);
+    }
+
+    #[test]
+    fn test_parse_pw_dump_audio_streams_and_workspace_mapping() {
+        use super::{map_audio_streams_to_workspaces, parse_pw_dump_audio_streams, ActiveAudioStream};
+        let sample = r#"[
+          {
+            "id": 66,
+            "info": {
+              "state": "running",
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.process.id": null,
+                "node.name": "output.combined_stereo"
+              }
+            }
+          },
+          {
+            "id": 134,
+            "info": {
+              "state": "running",
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.process.id": 3777,
+                "application.process.binary": "brave",
+                "application.name": "Brave"
+              }
+            }
+          },
+          {
+            "id": 135,
+            "info": {
+              "state": "idle",
+              "props": {
+                "media.class": "Stream/Output/Audio",
+                "application.process.id": 4934,
+                "application.process.binary": "cider",
+                "application.name": "Cider"
+              }
+            }
+          }
+        ]"#;
+        let mut streams = parse_pw_dump_audio_streams(sample);
+        assert_eq!(streams.len(), 1);
+        assert_eq!(streams[0].pid, 3777);
+        assert_eq!(streams[0].binary, "brave");
+        streams[0].ancestors = vec![2310];
+
+        let mk_client = |pid: i32, mon: &str, tag: i32, appid: &str, title: &str| ClientInfo {
+            id: pid as i64,
+            pid,
+            title: title.into(),
+            appid: appid.into(),
+            monitor: mon.into(),
+            tags: vec![tag],
+            is_floating: false,
+            is_minimized: false,
+            is_focused: false,
+            is_urgent: false,
+            is_visible: true,
+            is_fullscreen: false,
+            is_maximized: false,
+            is_global: false,
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let clients = vec![
+            mk_client(2310, "DP-2", 2, "brave-www.youtube.com__-Default", "Video"),
+            mk_client(4934, "DP-3", 7, "cider", "Cider"),
+        ];
+        let mapped = map_audio_streams_to_workspaces(&streams, &clients);
+        assert!(mapped.contains(&("DP-2".to_string(), 2)));
+        assert!(!mapped.contains(&("DP-3".to_string(), 7)));
+
+        // Direct fallback when only binary matches unambiguously
+        let cider_stream = vec![ActiveAudioStream {
+            pid: 99999,
+            ancestors: Vec::new(),
+            binary: "cider".into(),
+            media_name: "Cider".into(),
+        }];
+        let mapped2 = map_audio_streams_to_workspaces(&cider_stream, &clients);
+        assert!(mapped2.contains(&("DP-3".to_string(), 7)));
     }
 }

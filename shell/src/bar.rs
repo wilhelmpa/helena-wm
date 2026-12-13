@@ -1,4 +1,4 @@
-use crate::icons::{draw_icon, IconResolver, UiIcon};
+use crate::icons::{draw_icon, IconResolver, UiIcon, ICON_SIZE_BAR as BAR_ICON_SIZE};
 use crate::render::{Canvas, TextEngine};
 use crate::system::{
     format_clock, mmsg_dispatch, script_path, spawn_detached, BarEdge, BarNetworkStatus, BarStyle,
@@ -10,7 +10,6 @@ use std::borrow::Cow;
 
 pub const BAR_HEIGHT: u32 = 38;
 const FONT_SIZE: f32 = 12.5;
-const BAR_ICON_SIZE: f32 = 15.0;
 const ICON_TEXT_GAP: f32 = 5.5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,6 +80,7 @@ pub struct BarSharedStatus {
     pub updates_count: usize,
     pub updates_checking: bool,
     pub recording_secs: Option<u64>,
+    pub audio_workspaces: std::collections::HashSet<(String, i32)>,
 }
 
 impl Default for BarSharedStatus {
@@ -104,6 +104,7 @@ impl Default for BarSharedStatus {
             updates_count: 0,
             updates_checking: false,
             recording_secs: None,
+            audio_workspaces: std::collections::HashSet::new(),
         }
     }
 }
@@ -279,6 +280,16 @@ fn build_status_pills<'a>(
             action: PillAction::Menu("power".into()),
         });
     }
+    if widgets.show_wallpaper {
+        specs.push(StatusPillSpec {
+            icon: Some(UiIcon::Settings),
+            label: Cow::Borrowed(""),
+            size_hint: icon_sz,
+            bg: theme.dialog,
+            fg: theme.fg_main,
+            action: PillAction::Wallpaper,
+        });
+    }
     if widgets.show_audio {
         let (aud_ico, aud_lbl) = parse_audio_pill(&status.audio);
         specs.push(make_spec(
@@ -404,16 +415,6 @@ fn build_status_pills<'a>(
             bg: theme.dialog,
             fg: theme.fg_main,
             action: PillAction::Capture,
-        });
-    }
-    if widgets.show_wallpaper {
-        specs.push(StatusPillSpec {
-            icon: Some(UiIcon::Wallpaper),
-            label: Cow::Borrowed(""),
-            size_hint: icon_sz,
-            bg: theme.dialog,
-            fg: theme.fg_main,
-            action: PillAction::Wallpaper,
         });
     }
     specs
@@ -745,7 +746,7 @@ fn draw_vertical_pill(
             draw_icon(canvas, ic, cx, y + ph * 0.5, BAR_ICON_SIZE, tcol);
         }
         (Some(ic), false) => {
-            draw_icon(canvas, ic, cx, y + ph * 0.35, 13.5, tcol);
+            draw_icon(canvas, ic, cx, y + ph * 0.35, BAR_ICON_SIZE, tcol);
             canvas.draw_text_center(text, short_lbl, cx, y + ph * 0.76, 9.5, tcol, Some(pw - 4.0));
         }
         (None, _) => {
@@ -1001,11 +1002,12 @@ fn render_bar_horizontal(
         .clamp(12.0, (ws_slot - 1.0).max(12.0));
     let ws_icon_px = (ws_icon_sz as u32 * scale.max(1) as u32).max(18);
     let ws_icon_gap = 3.0f32;
-    let ws_entries: Vec<(String, &[String], f32, f32, f32, f32)> = visible_tags
+    let ws_entries: Vec<(String, &[String], f32, f32, f32, bool, f32, f32, f32)> = visible_tags
         .iter()
         .map(|t| {
+            let has_audio = status.audio_workspaces.contains(&(mon.name.clone(), t.index));
             if show_desktop_tag == Some(t.index) && t.client_count == 0 {
-                return (String::new(), &[][..], 0.0, 0.0, 0.0, ws_slot);
+                return (String::new(), &[][..], 0.0, 0.0, 0.0, has_audio, 0.0, 0.0, ws_slot);
             }
             let icons: &[String] = if workspace_show_icons {
                 workspace_icons.get(&t.index).map(|v| v.as_slice()).unwrap_or(&[])
@@ -1033,19 +1035,25 @@ fn render_bar_horizontal(
                     + ((icons.len().saturating_sub(1)) as f32) * ws_icon_gap
             };
             let tg = if tw > 0.0 && iw > 0.0 { 5.0 } else { 0.0 };
-            let ew = if tw == 0.0 && iw > 0.0 && icons.len() == 1 {
+            let aw = if has_audio {
+                (BAR_ICON_SIZE * crate::icons::icon_scale_factor()).min((ws_slot - 2.0).max(12.0))
+            } else {
+                0.0
+            };
+            let ag = if has_audio && (tw > 0.0 || iw > 0.0) { 5.0 } else { 0.0 };
+            let ew = if tw == 0.0 && iw > 0.0 && !has_audio && icons.len() == 1 {
                 ws_slot.max((iw + 6.0).ceil())
             } else if tw == 0.0 && iw > 0.0 {
-                (iw + 10.0).ceil().max(ws_slot)
-            } else if lbl.chars().count() <= 1 && iw == 0.0 {
+                (iw + ag + aw + 10.0).ceil().max(ws_slot)
+            } else if lbl.chars().count() <= 1 && iw == 0.0 && !has_audio {
                 ws_slot
             } else {
-                (tw + tg + iw + 12.0).ceil().max(ws_slot)
+                (tw + tg + iw + ag + aw + 12.0).ceil().max(ws_slot)
             };
-            (lbl, icons, tw, tg, iw, ew)
+            (lbl, icons, tw, tg, iw, has_audio, ag, aw, ew)
         })
         .collect();
-    let ws_slots_sum: f32 = ws_entries.iter().map(|(_, _, _, _, _, ew)| *ew).sum();
+    let ws_slots_sum: f32 = ws_entries.iter().map(|(_, _, _, _, _, _, _, _, ew)| *ew).sum();
     let lay_lbl = if mon.layout_symbol.is_empty() {
         "T"
     } else {
@@ -1138,7 +1146,7 @@ fn render_bar_horizontal(
     let mut cur_x = lx + ws_pad;
     for (i, t) in visible_tags.iter().enumerate() {
         let wx = cur_x;
-        let (ref lbl, icons, tw, tg, iw, entry_w) = ws_entries[i];
+        let (ref lbl, icons, tw, tg, iw, has_audio, ag, aw, entry_w) = ws_entries[i];
         let hit_idx = hits.len();
         let hovered = hover_idx == Some(hit_idx);
         let is_dragged = dragging_ws == Some(t.index);
@@ -1169,39 +1177,52 @@ fn render_bar_horizontal(
         } else {
             theme.fg_main
         };
+        let audio_fg = if t.is_urgent {
+            theme.alert_fg
+        } else if t.is_active {
+            theme.fg_dark
+        } else {
+            theme.active_bg
+        };
         if show_desktop_tag == Some(t.index) && t.client_count == 0 {
-            draw_icon(&mut canvas, UiIcon::Desktop, wx + entry_w * 0.5, cy, 14.0, fg);
-        } else if !icons.is_empty() {
-            let content_w = tw + tg + iw;
+            draw_icon(&mut canvas, UiIcon::Desktop, wx + entry_w * 0.5, cy, BAR_ICON_SIZE, fg);
+        } else if !icons.is_empty() || has_audio {
+            let content_w = tw + tg + iw + ag + aw;
             let mut cx_cur = wx + (entry_w - content_w) * 0.5;
             if !lbl.is_empty() {
                 canvas.draw_text_left(text, lbl, cx_cur, cy, FONT_SIZE, fg, None);
                 cx_cur += tw + tg;
             }
-            let iy = cy - ws_icon_sz * 0.5;
-            for icon_name in icons {
-                if let Some(cached) = icon_resolver.get_icon(icon_name, ws_icon_px) {
-                    canvas.blit_rgba(
-                        cx_cur,
-                        iy,
-                        ws_icon_sz,
-                        ws_icon_sz,
-                        cached.width,
-                        cached.height,
-                        &cached.premul_rgba,
-                        true,
-                    );
-                } else {
-                    draw_icon(
-                        &mut canvas,
-                        UiIcon::AppFallback,
-                        cx_cur + ws_icon_sz * 0.5,
-                        cy,
-                        (ws_icon_sz * 0.72).max(11.0),
-                        fg,
-                    );
+            if !icons.is_empty() {
+                let iy = cy - ws_icon_sz * 0.5;
+                for (ii, icon_name) in icons.iter().enumerate() {
+                    if let Some(cached) = icon_resolver.get_icon(icon_name, ws_icon_px) {
+                        canvas.blit_rgba(
+                            cx_cur,
+                            iy,
+                            ws_icon_sz,
+                            ws_icon_sz,
+                            cached.width,
+                            cached.height,
+                            &cached.premul_rgba,
+                            true,
+                        );
+                    } else {
+                        draw_icon(
+                            &mut canvas,
+                            UiIcon::AppFallback,
+                            cx_cur + ws_icon_sz * 0.5,
+                            cy,
+                            (ws_icon_sz * 0.72).max(11.0),
+                            fg,
+                        );
+                    }
+                    cx_cur += ws_icon_sz + if ii + 1 < icons.len() { ws_icon_gap } else { 0.0 };
                 }
-                cx_cur += ws_icon_sz + ws_icon_gap;
+            }
+            if has_audio {
+                cx_cur += ag;
+                draw_icon(&mut canvas, UiIcon::Volume, cx_cur + aw * 0.5, cy, BAR_ICON_SIZE, audio_fg);
             }
         } else {
             canvas.draw_text_center(text, lbl, wx + entry_w * 0.5, cy, FONT_SIZE, fg, None);
@@ -1476,7 +1497,7 @@ fn render_bar_horizontal(
                     canvas.fill_rounded_rect(bx, ws_y, ws_slot, ws_slot, slot_r, theme.elevated);
                 }
                 let ifg = theme.fg_main;
-                draw_icon(&mut canvas, ico, bx + ws_slot * 0.5, cy, 13.5, ifg);
+                draw_icon(&mut canvas, ico, bx + ws_slot * 0.5, cy, BAR_ICON_SIZE, ifg);
                 hits.push(HitRect {
                     x: bx,
                     y: pill_y,
@@ -1740,7 +1761,7 @@ fn render_bar_vertical(
             theme.fg_main
         };
         if show_desktop_tag == Some(t.index) && t.client_count == 0 {
-            draw_icon(&mut canvas, UiIcon::Desktop, cx, wy + ws_slot * 0.5, 13.0, fg);
+            draw_icon(&mut canvas, UiIcon::Desktop, cx, wy + ws_slot * 0.5, BAR_ICON_SIZE, fg);
         } else if let Some(first_ico) = workspace_show_icons
             .then(|| workspace_icons.get(&t.index).and_then(|v| v.first()))
             .flatten()
@@ -1770,6 +1791,16 @@ fn render_bar_vertical(
             }
         } else {
             canvas.draw_text_center(text, &t.index.to_string(), cx, wy + ws_slot * 0.5, FONT_SIZE, fg, None);
+        }
+        if status.audio_workspaces.contains(&(mon.name.clone(), t.index)) {
+            let dot_col = if t.is_urgent {
+                theme.alert_fg
+            } else if t.is_active {
+                theme.fg_dark
+            } else {
+                theme.active_bg
+            };
+            canvas.fill_circle(ws_x + ws_slot - 5.5, wy + 5.5, 2.8, dot_col);
         }
         hits.push(HitRect {
             x: pill_x,
@@ -1987,7 +2018,7 @@ fn render_bar_vertical(
                     canvas.fill_rounded_rect(ws_x, mby, ws_slot, ws_slot, slot_r, theme.elevated);
                 }
                 let ifg = theme.fg_main;
-                draw_icon(&mut canvas, ico, cx, mby + ws_slot * 0.5, 12.5, ifg);
+                draw_icon(&mut canvas, ico, cx, mby + ws_slot * 0.5, BAR_ICON_SIZE, ifg);
                 hits.push(HitRect {
                     x: pill_x,
                     y: mby,
@@ -2234,10 +2265,13 @@ mod tests {
         let theme = Theme::default();
         let mut text = TextEngine::new();
 
-        // Default: all shown, all labels hidden
+        // Default: all shown, all labels hidden; Settings gear placed directly next to Power
         let specs = build_status_pills(&status, &BarWidgetsConfig::default(), &theme, &mut text, 28.0, 7.0, 29.0, None);
         assert_eq!(specs.len(), 10);
         assert!(specs.iter().all(|s| s.label.is_empty()));
+        assert_eq!(specs[0].action, PillAction::Menu("power".into()));
+        assert_eq!(specs[1].action, PillAction::Wallpaper);
+        assert_eq!(specs[1].icon, Some(UiIcon::Settings));
 
         // Enable label on audio + hide fan & wallpaper
         let mut custom = BarWidgetsConfig::default();

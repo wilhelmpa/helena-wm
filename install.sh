@@ -278,7 +278,7 @@ install_packages() {
         libdrm pcre2 libcjson pango cairo libxcb xcb-util-wm \
         rustup swaybg mako swayidle wireplumber pipewire grim wl-clipboard \
         wf-recorder glib2 ddcutil power-profiles-daemon playerctl networkmanager \
-        lxqt-policykit python imagemagick xdg-user-dirs xdg-utils
+        python python-gobject imagemagick xdg-user-dirs xdg-utils
       if ! command -v cargo >/dev/null 2>&1 && command -v rustup >/dev/null 2>&1; then
         rustup default stable
       fi
@@ -292,7 +292,7 @@ install_packages() {
         libglvnd-devel libX11-devel \
         cargo rust swaybg mako swayidle wireplumber pipewire grim wl-clipboard \
         wf-recorder glib2 ddcutil power-profiles-daemon playerctl NetworkManager \
-        lxqt-policykit python3 ImageMagick xdg-user-dirs xdg-utils gtk4 gtk3
+        python3 python3-gobject ImageMagick xdg-user-dirs xdg-utils gtk4 gtk3
       ;;
     debian)
       sudo apt-get update
@@ -303,7 +303,7 @@ install_packages() {
         libpango1.0-dev libcairo2-dev libxcb1-dev libxcb-icccm4-dev libxcb-randr0-dev \
         cargo rustc swaybg mako-notifier swayidle wireplumber pipewire \
         grim wl-clipboard wf-recorder libglib2.0-bin ddcutil \
-        power-profiles-daemon playerctl network-manager lxqt-policykit python3 \
+        power-profiles-daemon playerctl network-manager python3 python3-gi \
         imagemagick xdg-user-dirs xdg-utils libgtk-3-0
       echo "Note: Ensure libscenefx >= 0.5 development files are installed before building helena-wm." >&2
       ;;
@@ -314,7 +314,7 @@ install_packages() {
         pixman-1-devel libdrm-devel pcre2-devel libcjson-devel pango-devel cairo-devel \
         cargo rust swaybg mako swayidle wireplumber pipewire grim wl-clipboard \
         glib2-tools ddcutil power-profiles-daemon playerctl NetworkManager \
-        lxqt-policykit python3 ImageMagick xdg-user-dirs xdg-utils
+        python3 python3-gobject ImageMagick xdg-user-dirs xdg-utils
       ;;
     *)
       echo "Unknown distribution — please install build and runtime dependencies manually (see README.md)." >&2

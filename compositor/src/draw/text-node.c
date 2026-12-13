@@ -551,16 +551,18 @@ void mango_jump_label_node_update(MangoJumpLabel *node, const char *text,
 		node->cached_focused != node->focused;
 
 	if (dirty) {
+		char *new_text = g_strdup(text);
+		char *new_font = g_strdup(node->font_desc);
 		g_free(node->cached_text);
-		node->cached_text = g_strdup(text);
+		node->cached_text = new_text;
 		g_free(node->cached_font_desc);
-		node->cached_font_desc = g_strdup(node->font_desc);
+		node->cached_font_desc = new_font;
 		node->cached_scale = scale;
 		memcpy(node->cached_fg_color, fg_color, sizeof(node->cached_fg_color));
 		node->cached_focused = node->focused;
 
 		cairo_surface_t *surface = text_surface_create(
-			&node->measure, node->font_desc, text, scale, fg_color,
+			&node->measure, node->font_desc, node->cached_text, scale, fg_color,
 			&node->surface_pixel_w, &node->surface_pixel_h);
 		text_node_install(node->scene_buffer, &node->buffer, surface,
 						  node->surface_pixel_w, node->surface_pixel_h);
@@ -946,22 +948,24 @@ void mango_bar_decoration_update(MangoBarDecoration *node, const char *text,
 
 	if (dirty) {
 		char *ellipsized = NULL;
-		const char *display = text;
 		if (overlong) {
 			ellipsized = text_ellipsize(&node->measure, node->font_desc, text,
 										scale, avail_pixel_w);
-			display = ellipsized;
 		}
 
+		char *new_text = g_strdup(text);
+		char *new_font = g_strdup(node->font_desc);
 		g_free(node->cached_text);
-		node->cached_text = g_strdup(text);
+		node->cached_text = new_text;
 		g_free(node->cached_font_desc);
-		node->cached_font_desc = g_strdup(node->font_desc);
+		node->cached_font_desc = new_font;
 		node->cached_scale = scale;
 		memcpy(node->cached_fg_color, fg_color, sizeof(node->cached_fg_color));
 		node->cached_focused = node->focused;
 		node->cached_center_secondary_line = node->center_secondary_line;
 		node->cached_clip_pixel_w = clip_pixel_w;
+
+		const char *display = ellipsized ? ellipsized : node->cached_text;
 
 		cairo_surface_t *surface = NULL;
 		const char *second_line =

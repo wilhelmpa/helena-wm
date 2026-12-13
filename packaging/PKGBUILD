@@ -10,8 +10,8 @@ depends=(
   'wlroots' 'scenefx' 'wayland' 'libxkbcommon' 'libinput' 'pixman' 'libdrm'
   'pcre2' 'libcjson' 'pango' 'cairo' 'libxcb' 'xcb-util-wm' 'libglvnd' 'libx11'
   'swaybg' 'mako' 'swayidle' 'wireplumber' 'pipewire' 'grim' 'wl-clipboard'
-  'wf-recorder' 'ddcutil' 'playerctl' 'networkmanager' 'lxqt-policykit'
-  'python' 'imagemagick' 'xdg-utils' 'gtk3' 'gtk4'
+  'wf-recorder' 'ddcutil' 'playerctl' 'networkmanager'
+  'python' 'python-gobject' 'imagemagick' 'xdg-utils' 'gtk3' 'gtk4'
 )
 makedepends=('git' 'meson' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'rust' 'cargo')
 source=("${pkgname}::git+https://github.com/wilhelmpa/helena-wm.git")
