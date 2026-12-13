@@ -331,26 +331,32 @@ fn build_status_pills<'a>(
             PillAction::Brightness,
         ));
     }
-    if widgets.show_powerprofile && status.has_power_profiles {
-        let (pp_ico, pp_lbl) = parse_powerprofile_pill(&status.powerprofile);
-        let pp_show = widgets.label_powerprofile && vertical_tall_h.is_none();
-        specs.push(make_spec(
-            text,
-            pp_ico,
-            Cow::Borrowed(pp_lbl),
-            pp_show,
-            theme.dialog,
-            theme.fg_main,
-            PillAction::PowerProfile,
-        ));
-    }
-    if widgets.show_fan && status.has_fan {
+    if widgets.show_fan || widgets.show_powerprofile {
         let (fan_ico, fan_lbl) = parse_fan_pill(&status.fan, vertical_tall_h.is_some());
+        let (pp_ico, pp_lbl) = parse_powerprofile_pill(&status.powerprofile);
+        let ico = if status.has_fan {
+            fan_ico
+        } else if status.has_power_profiles {
+            pp_ico
+        } else {
+            UiIcon::Fan
+        };
+        let combined_lbl = if status.has_fan && status.has_power_profiles && vertical_tall_h.is_none()
+        {
+            format!("{fan_lbl} · {pp_lbl}")
+        } else if status.has_fan {
+            fan_lbl.to_string()
+        } else if status.has_power_profiles {
+            pp_lbl.to_string()
+        } else {
+            "Sys".to_string()
+        };
+        let show_lbl = widgets.label_fan || widgets.label_powerprofile;
         specs.push(make_spec(
             text,
-            fan_ico,
-            Cow::Borrowed(fan_lbl),
-            widgets.label_fan,
+            ico,
+            Cow::Owned(combined_lbl),
+            show_lbl,
             theme.dialog,
             theme.fg_main,
             PillAction::Menu("fan".into()),
@@ -2072,6 +2078,8 @@ pub fn handle_bar_click(connector: &str, action: &PillAction, right_click: bool)
         PillAction::Menu(kind) => {
             if !right_click {
                 return Some(kind.clone());
+            } else if kind == "fan" {
+                spawn_detached(&script_path("power-profile.sh"), &["cycle"]);
             }
         }
         PillAction::Dock(_)
@@ -2265,21 +2273,22 @@ mod tests {
         let theme = Theme::default();
         let mut text = TextEngine::new();
 
-        // Default: all shown, all labels hidden; Settings gear placed directly next to Power
+        // Default: all shown (9 pills with unified Performance & Cooling), all labels hidden; Settings gear next to Power
         let specs = build_status_pills(&status, &BarWidgetsConfig::default(), &theme, &mut text, 28.0, 7.0, 29.0, None);
-        assert_eq!(specs.len(), 10);
+        assert_eq!(specs.len(), 9);
         assert!(specs.iter().all(|s| s.label.is_empty()));
         assert_eq!(specs[0].action, PillAction::Menu("power".into()));
         assert_eq!(specs[1].action, PillAction::Wallpaper);
         assert_eq!(specs[1].icon, Some(UiIcon::Settings));
 
-        // Enable label on audio + hide fan & wallpaper
+        // Enable label on audio + hide unified performance & wallpaper
         let mut custom = BarWidgetsConfig::default();
         custom.label_audio = true;
         custom.show_fan = false;
+        custom.show_powerprofile = false;
         custom.show_wallpaper = false;
         let specs2 = build_status_pills(&status, &custom, &theme, &mut text, 28.0, 7.0, 29.0, None);
-        assert_eq!(specs2.len(), 8);
+        assert_eq!(specs2.len(), 7);
         let aud = specs2.iter().find(|s| s.action == PillAction::Audio).unwrap();
         assert_eq!(aud.label, "60%");
     }
@@ -2298,7 +2307,7 @@ mod tests {
         let specs = build_status_pills(&status, &BarWidgetsConfig::default(), &theme, &mut text, 28.0, 7.0, 29.0, None);
         assert!(!specs.iter().any(|s| s.action == PillAction::Brightness));
         assert!(!specs.iter().any(|s| s.action == PillAction::PowerProfile));
-        assert!(!specs.iter().any(|s| s.action == PillAction::Menu("fan".into())));
+        assert!(specs.iter().any(|s| s.action == PillAction::Menu("fan".into())));
         assert!(!specs.iter().any(|s| s.action == PillAction::Btrfs));
 
         // Even without hardware brightness control, enabling Night Light keeps Display accessible.

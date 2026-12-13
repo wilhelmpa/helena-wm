@@ -440,6 +440,66 @@ impl Canvas {
             .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    pub fn draw_progress_ring(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        radius: f32,
+        thickness: f32,
+        frac: f32,
+        track_color: Rgba,
+        fill_color: Rgba,
+    ) {
+        let sc = self.scale as f32;
+        let cx_s = cx * sc;
+        let cy_s = cy * sc;
+        let r_s = radius * sc;
+        let w_s = (thickness * sc).max(1.0);
+
+        if let Some(track_path) = PathBuilder::from_circle(cx_s, cy_s, r_s) {
+            let mut paint = Paint::default();
+            paint.set_color(track_color.to_skia());
+            paint.anti_alias = true;
+            let mut stroke = Stroke::default();
+            stroke.width = w_s;
+            stroke.line_cap = LineCap::Round;
+            self.pixmap
+                .stroke_path(&track_path, &paint, &stroke, Transform::identity(), None);
+        }
+
+        let clamped = frac.clamp(0.0, 1.0);
+        if clamped <= 0.005 {
+            return;
+        }
+        let angle = clamped * std::f32::consts::TAU;
+        let steps = ((angle / std::f32::consts::TAU) * 64.0).ceil().max(8.0) as usize;
+        let start = -std::f32::consts::FRAC_PI_2;
+        let mut pb = PathBuilder::new();
+        for i in 0..=steps {
+            let a = start + angle * (i as f32 / steps as f32);
+            let px = cx_s + r_s * a.cos();
+            let py = cy_s + r_s * a.sin();
+            if i == 0 {
+                pb.move_to(px, py);
+            } else {
+                pb.line_to(px, py);
+            }
+        }
+        if clamped >= 0.999 {
+            pb.close();
+        }
+        if let Some(arc_path) = pb.finish() {
+            let mut paint = Paint::default();
+            paint.set_color(fill_color.to_skia());
+            paint.anti_alias = true;
+            let mut stroke = Stroke::default();
+            stroke.width = w_s;
+            stroke.line_cap = LineCap::Round;
+            self.pixmap
+                .stroke_path(&arc_path, &paint, &stroke, Transform::identity(), None);
+        }
+    }
+
     pub fn blit_rgba_rounded(
         &mut self,
         dx: f32,

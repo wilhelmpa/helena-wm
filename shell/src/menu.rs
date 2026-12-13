@@ -10,18 +10,18 @@ use crate::system::{
     get_default_sink_info, get_power_profile, is_auto_update_enabled, is_dnd_enabled, launch_app,
     launch_btrfs_maintenance_terminal, launch_btrfs_restore_terminal,
     launch_system_upgrade_terminal, launch_uninstall_app_terminal, list_audio_sinks,
-    list_audio_streams, list_drm_modes,
-    list_mako_history, list_mango_layouts, list_minimized_clients, list_wallpapers,
-    load_desktop_apps, load_shell_config, load_svg_tint_state, mmsg_dispatch,
-    preferred_primary_monitor_from_config, read_btrfs_state, read_clipboard_text, read_fan_state,
+    list_audio_streams, list_drm_modes, list_mako_history, list_mango_layouts,
+    list_minimized_clients, list_wallpapers, load_desktop_apps, load_shell_config,
+    load_svg_tint_state, mmsg_dispatch, preferred_primary_monitor_from_config,
+    read_bluetooth_state, read_btrfs_state, read_clipboard_text, read_fan_state,
     read_monitor_rule_from_conf, read_network_state, save_calendar_urls, save_shell_config,
     save_svg_tint_state, script_path, search_user_files, set_custom_wallpaper_dir,
     set_power_profile, set_stream_volume, set_wallpaper_theme_enabled, set_wifi_enabled,
     spawn_detached, toggle_auto_update, toggle_dnd, toggle_stream_mute, AppEntry, AudioSink,
-    AudioStream, BarEdge, BarNetworkStatus, BarStyle, BtrfsState, CalendarEvent, ClientInfo,
-    DockIconStyle, FileHit, HardwareCapabilities, K12FanState, LayoutOption, MediaStatus,
-    MonitorState, NetworkKind, NetworkState, NotifItem, ShellConfig, SvgTintState, ThumbRgba,
-    UpdatesState, WallpaperItem,
+    AudioStream, BarEdge, BarNetworkStatus, BarStyle, BluetoothState, BtrfsState, CalendarEvent,
+    ClientInfo, DockIconStyle, FileHit, HardwareCapabilities, K12FanState, LayoutOption,
+    MediaStatus, MonitorState, NetworkKind, NetworkState, NotifItem, ShellConfig, SvgTintState,
+    ThumbRgba, UpdatesState, WallpaperItem,
 };
 use crate::theme::{hls_to_rgba, MenuBlurBackdrop, Rgba, Theme};
 use calloop::channel::Sender;
@@ -47,6 +47,12 @@ pub enum MenuAnchor {
 pub enum LayoutTab {
     Layouts,
     Workspaces,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionsTab {
+    Network,
+    Bluetooth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,10 +90,9 @@ impl MenuKind {
             "layout" => Some(Self::Layout),
             "wallpaper" => Some(Self::Wallpaper),
             "minimized" => Some(Self::Minimized),
-            "fan" => Some(Self::Fan),
+            "fan" | "powerprofile" | "performance" | "system" => Some(Self::Fan),
             "audio" => Some(Self::Audio),
-            "network" => Some(Self::Network),
-            "powerprofile" => Some(Self::PowerProfile),
+            "network" | "connections" | "wifi" | "bluetooth" | "bt" => Some(Self::Network),
             "power" => Some(Self::Power),
             "calendar" => Some(Self::Calendar),
             "dock-context" => Some(Self::DockContext),
@@ -121,18 +126,17 @@ impl MenuKind {
         match self {
             Self::Apps => 368,
             Self::Layout => 336,
-            Self::Fan => 296,
-            Self::Audio => 364,
-            Self::Network => 348,
-            Self::PowerProfile => 300,
+            Self::Fan | Self::PowerProfile => 376,
+            Self::Audio => 376,
+            Self::Network => 376,
             Self::Wallpaper => 616,
             Self::Minimized => 360,
             Self::Power => 248,
             Self::Calendar => 364,
             Self::DockContext => 256,
-            Self::Display => 348,
+            Self::Display => 368,
             Self::DesktopContext => 236,
-            Self::Updates => 364,
+            Self::Updates => 376,
             Self::Btrfs => 380,
             Self::Polkit => 420,
         }
@@ -192,6 +196,13 @@ pub enum MenuHitAction {
     DisconnectNetwork(String),
     ConnectEthernet(String),
     OpenNetworkSettings,
+    SetConnectionsTab(ConnectionsTab),
+    ToggleBluetoothPower,
+    ScanBluetooth,
+    ConnectBluetooth(String, bool),
+    DisconnectBluetooth(String),
+    RemoveBluetooth(String),
+    OpenBluetoothSettings,
     SetFanMode(String),
     RefreshUpdates,
     RunSystemUpgrade,
@@ -341,6 +352,8 @@ pub enum BgMessage {
     NetworkBarStatus(BarNetworkStatus),
     NetworkStateLoaded(NetworkState),
     NetworkActionDone(Result<(), String>, NetworkState),
+    BluetoothStateLoaded(BluetoothState),
+    BluetoothActionDone(Result<(), String>, BluetoothState),
     MediaPlayers(Vec<MediaStatus>),
     CalendarEvents(Vec<CalendarEvent>),
     NotifSummary(bool, usize),
@@ -445,6 +458,11 @@ pub struct MenuState {
     pub net_pw_ssid: Option<String>,
     pub net_pw_input: String,
 
+    pub conn_tab: ConnectionsTab,
+    pub bt_state: BluetoothState,
+    pub bt_busy: bool,
+    pub bt_status_msg: Option<String>,
+
     pub updates_state: UpdatesState,
     pub updates_busy: bool,
     pub btrfs_state: BtrfsState,
@@ -521,6 +539,7 @@ pub struct MenuState {
     pub display_modes: Vec<(i32, i32)>,
 
     pub power_profile: String,
+    pub sys_stats: crate::system::SystemStats,
 
     pub cal_year: i32,
     pub cal_month: u32,
@@ -589,6 +608,10 @@ impl MenuState {
             network_status_msg: None,
             net_pw_ssid: None,
             net_pw_input: String::new(),
+            conn_tab: ConnectionsTab::Network,
+            bt_state: BluetoothState::default(),
+            bt_busy: false,
+            bt_status_msg: None,
             updates_state: UpdatesState::default(),
             updates_busy: false,
             btrfs_state: BtrfsState::default(),
@@ -661,6 +684,7 @@ impl MenuState {
             selected_display_mon: String::new(),
             display_modes: Vec::new(),
             power_profile: "balanced".to_string(),
+            sys_stats: crate::system::SystemStats::default(),
             cal_year: now.year(),
             cal_month: now.month(),
             cal_selected_date: now.date_naive(),
@@ -819,17 +843,6 @@ impl MenuState {
                     self.cal_loading = false;
                 }
             }
-            MenuKind::PowerProfile => {
-                self.hw_caps.has_power_profiles =
-                    crate::system::get_power_profile_opt().is_some();
-                self.power_profile = get_power_profile();
-                self.selected_idx = match self.power_profile.as_str() {
-                    "performance" => 0,
-                    "balanced" => 1,
-                    "power-saver" => 2,
-                    _ => 0,
-                };
-            }
             MenuKind::Audio => {
                 let (_sid, pct, muted, _bt) = get_default_sink_info();
                 self.audio_pct = pct;
@@ -843,18 +856,29 @@ impl MenuState {
                 self.net_pw_input.clear();
                 self.network_status_msg = None;
                 self.network_busy = true;
+                self.bt_status_msg = None;
+                self.bt_busy = true;
                 let tx = bg_tx.clone();
                 thread::spawn(move || {
                     let st = read_network_state(false);
                     let _ = tx.send(BgMessage::NetworkStateLoaded(st));
                 });
+                let tx_bt = bg_tx.clone();
+                thread::spawn(move || {
+                    let bt = read_bluetooth_state();
+                    let _ = tx_bt.send(BgMessage::BluetoothStateLoaded(bt));
+                });
             }
-            MenuKind::Fan => {
+            MenuKind::Fan | MenuKind::PowerProfile => {
+                self.sys_stats = crate::system::read_system_stats();
                 self.fan_state = read_fan_state();
                 self.hw_caps.has_fan_control =
                     self.fan_state.present && self.fan_state.writable;
                 self.hw_caps.has_hwmon_fan =
                     self.fan_state.present && !self.fan_state.writable;
+                self.hw_caps.has_power_profiles =
+                    crate::system::get_power_profile_opt().is_some();
+                self.power_profile = get_power_profile();
                 self.fan_busy = false;
                 self.selected_idx = match self.fan_state.mode.as_str() {
                     "curve" => 1,
@@ -1166,7 +1190,10 @@ impl MenuState {
             }
             Some(MenuKind::Fan) => 2,
             Some(MenuKind::Audio) => self.audio_sinks.len(),
-            Some(MenuKind::Network) => self.network_state.networks.len(),
+            Some(MenuKind::Network) => match self.conn_tab {
+                ConnectionsTab::Network => self.network_state.networks.len(),
+                ConnectionsTab::Bluetooth => self.bt_state.devices.len(),
+            },
             Some(MenuKind::PowerProfile) => 3,
             Some(MenuKind::Power) => 4,
             Some(MenuKind::Calendar) => self.notifs.len(),
@@ -1229,10 +1256,9 @@ impl MenuState {
             MenuKind::Layout => self.render_layout(w, scale, theme, text),
             MenuKind::Wallpaper => self.render_wallpaper(w, scale, theme, text),
             MenuKind::Minimized => self.render_minimized(w, scale, theme, text),
-            MenuKind::Fan => self.render_fan(w, scale, theme, text),
+            MenuKind::Fan | MenuKind::PowerProfile => self.render_fan(w, scale, theme, text),
             MenuKind::Audio => self.render_audio(w, scale, theme, text),
             MenuKind::Network => self.render_network(w, scale, theme, text),
-            MenuKind::PowerProfile => self.render_powerprofile(w, scale, theme, text),
             MenuKind::Power => self.render_power(w, scale, theme, text),
             MenuKind::Calendar => self.render_calendar(w, scale, theme, text),
             MenuKind::DockContext => self.render_dock_context(w, scale, theme, text),
@@ -2710,9 +2736,11 @@ impl MenuState {
     fn render_display(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
         let pad_x = 12.0f32;
         let pad_y = 12.0f32;
-        let item_w = w - 2.0 * pad_x;
-        let sl_x = pad_x + 6.0;
-        let sl_w = item_w - 12.0;
+        let inner_w = w - 2.0 * pad_x;
+        let in_x = pad_x + 12.0;
+        let in_w = inner_w - 24.0;
+        let hdr_h = 28.0f32;
+        let gap = 10.0f32;
         let sl_h = 22.0f32;
 
         if self.monitors_list.is_empty() {
@@ -2734,142 +2762,162 @@ impl MenuState {
                 list_drm_modes(&self.selected_display_mon)
             };
         }
+
         let multi = self.monitors_list.len() > 1;
         let modes_count = self.display_modes.len().min(4);
-        let bri_h = if self.hw_caps.has_brightness { 44.0 } else { 28.0 };
-        let mon_sel_h = if multi { 34.0 } else { 0.0 };
-        let mon_info_h = if !self.selected_display_mon.is_empty() { 26.0 } else { 0.0 };
-        let mon_scale_h = if !self.selected_display_mon.is_empty() { 34.0 } else { 0.0 };
-        let mon_res_h = if modes_count > 0 { 46.0 } else { 0.0 };
-        let disp_block_h = if self.selected_display_mon.is_empty() {
-            0.0
+        let bri_block_h = if self.hw_caps.has_brightness { 48.0 } else { 32.0 };
+        let c1_h = 34.0 + bri_block_h + 10.0 + 34.0 + 10.0 + 18.0 + sl_h + 6.0 + 28.0 + 10.0;
+
+        let has_mon = !self.selected_display_mon.is_empty();
+        let mon_sel_h = if multi { 32.0 } else { 0.0 };
+        let mon_info_h = if has_mon { 24.0 } else { 0.0 };
+        let mon_scale_h = if has_mon { 32.0 } else { 0.0 };
+        let mon_res_h = if modes_count > 0 { 48.0 } else { 0.0 };
+        let c2_h = if has_mon {
+            34.0 + mon_sel_h + mon_info_h + mon_scale_h + mon_res_h + 10.0
         } else {
-            19.0 + 20.0 + mon_sel_h + mon_info_h + mon_scale_h + mon_res_h
+            0.0
         };
-        let total_h = (pad_y + bri_h + 7.0 + 9.0 + 144.0 + disp_block_h + pad_y).ceil() as u32;
+
+        let total_h = (pad_y + hdr_h + 8.0 + c1_h + if has_mon { gap + c2_h } else { 0.0 } + pad_y).ceil() as u32;
         self.card_height = total_h;
         self.max_scroll = 0.0;
 
         let mut canvas = Canvas::new(w as u32, total_h, scale)?;
         self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
 
-        if self.hw_caps.has_brightness {
-            let bri_pct = self.brightness_pct.clamp(10, 100);
-            let bri_ico = if bri_pct <= 35 {
-                UiIcon::BrightnessLow
-            } else if bri_pct <= 70 {
-                UiIcon::BrightnessMid
+        let bri_pct = self.brightness_pct.clamp(10, 100);
+        let hdr_ico = if !self.hw_caps.has_brightness && self.shell_config.night_light_enabled {
+            UiIcon::Moon
+        } else if bri_pct <= 35 {
+            UiIcon::BrightnessLow
+        } else if bri_pct <= 70 {
+            UiIcon::BrightnessMid
+        } else {
+            UiIcon::Brightness
+        };
+        Self::draw_menu_header(&mut canvas, text, pad_x, pad_y, hdr_h, hdr_ico, "Display & Light", theme);
+        let badge = if self.hw_caps.has_brightness {
+            if self.shell_config.night_light_enabled {
+                format!("{bri_pct}% · {}K", self.shell_config.night_light_temp)
             } else {
-                UiIcon::Brightness
-            };
-            draw_icon(&mut canvas, bri_ico, pad_x + 12.0, pad_y + 10.0, ICON_SIZE_MENU, theme.fg_main);
-            canvas.draw_text_left(text, "Brightness", pad_x + 26.0, pad_y + 10.0, 11.5, theme.fg_soft, None);
-            canvas.draw_text_right(text, &format!("{bri_pct}%"), w - pad_x - 4.0, pad_y + 10.0, 11.5, theme.fg_main);
+                format!("{bri_pct}%")
+            }
+        } else if self.shell_config.night_light_enabled {
+            format!("{}K", self.shell_config.night_light_temp)
+        } else {
+            "Off".to_string()
+        };
+        Self::draw_header_badge(&mut canvas, text, w - pad_x, pad_y, hdr_h, &badge, theme);
 
-            let bsl_y = pad_y + 22.0;
+        let card_bd = self.shell_config.inner_border;
+        let mut y = pad_y + hdr_h + 8.0;
+        Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c1_h, "BRIGHTNESS & NIGHT LIGHT", theme, card_bd);
+
+        let mut cy = y + 34.0;
+        if self.hw_caps.has_brightness {
+            canvas.draw_text_left(text, "Brightness", in_x, cy + 8.0, 11.5, theme.fg_soft, None);
+            canvas.draw_text_right(text, &format!("{bri_pct}%"), in_x + in_w, cy + 8.0, 11.5, theme.fg_main);
+
+            let bsl_y = cy + 20.0;
             let bsl_cy = bsl_y + sl_h * 0.5;
-            canvas.fill_rounded_rect(sl_x, bsl_cy - 2.5, sl_w, 5.0, 2.5, theme.trough);
+            canvas.fill_rounded_rect(in_x, bsl_cy - 2.5, in_w, 5.0, 2.5, theme.trough);
             let b_frac = ((bri_pct - 10) as f32 / 90.0).clamp(0.0, 1.0);
-            let b_fill = (sl_w * b_frac).max(5.0);
-            canvas.fill_rounded_rect(sl_x, bsl_cy - 2.5, b_fill, 5.0, 2.5, theme.scale_highlight);
-            canvas.fill_circle(sl_x + sl_w * b_frac, bsl_cy, 6.5, theme.fg_main);
+            let b_fill = (in_w * b_frac).max(5.0);
+            canvas.fill_rounded_rect(in_x, bsl_cy - 2.5, b_fill, 5.0, 2.5, theme.scale_highlight);
+            canvas.fill_circle(in_x + in_w * b_frac, bsl_cy, 6.5, theme.fg_main);
             self.brightness_slider = Some(SliderRect {
-                x: sl_x - 6.0,
+                x: in_x - 6.0,
                 y: bsl_y,
-                w: sl_w + 12.0,
+                w: in_w + 12.0,
                 h: sl_h,
             });
+            cy += bri_block_h + 8.0;
         } else {
             self.brightness_slider = None;
-            canvas.fill_rounded_rect(pad_x, pad_y, item_w, 28.0, 7.0, theme.popover);
-            draw_icon(&mut canvas, UiIcon::BrightnessMid, pad_x + 14.0, pad_y + 14.0, ICON_SIZE_MENU, theme.fg_muted);
+            canvas.fill_rounded_rect(in_x, cy, in_w, 26.0, 7.0, theme.popover);
+            draw_icon(&mut canvas, UiIcon::BrightnessMid, in_x + 13.0, cy + 13.0, ICON_SIZE_BADGE, theme.fg_muted);
             canvas.draw_text_left(
                 text,
                 "Brightness unavailable (ddcutil / backlight)",
-                pad_x + 28.0,
-                pad_y + 14.0,
-                11.0,
+                in_x + 24.0,
+                cy + 13.0,
+                10.5,
                 theme.fg_muted,
-                Some(item_w - 36.0),
+                Some(in_w - 30.0),
             );
+            cy += bri_block_h + 8.0;
         }
 
-        let sep_y = pad_y + bri_h + 7.0;
-        canvas.fill_rect(pad_x + 4.0, sep_y, item_w - 8.0, 1.0, theme.sep);
-
-        let nl_hdr_y = sep_y + 9.0;
-        canvas.draw_text_left(text, "Night Light", pad_x + 4.0, nl_hdr_y + 8.0, 11.0, theme.fg_muted, None);
-
         let enabled = self.shell_config.night_light_enabled;
-        let tog_y = nl_hdr_y + 22.0;
-        let tog_h = 34.0f32;
+        let tog_h = 32.0f32;
         let th_idx = self.hits.len();
         let hov = self.hover_hit == Some(th_idx);
         let bg = if enabled {
             theme.elevated
         } else if hov {
-            theme.popover
+            theme.hover_btn
         } else {
-            theme.dialog
+            theme.popover
         };
-        canvas.fill_rounded_rect(pad_x, tog_y, item_w, tog_h, 8.0, bg);
+        canvas.fill_rounded_rect(in_x, cy, in_w, tog_h, 8.0, bg);
         if enabled && self.shell_config.inner_border {
-            canvas.stroke_rounded_rect(pad_x, tog_y, item_w, tog_h, 8.0, 1.0, theme.border_focus);
+            canvas.stroke_rounded_rect(in_x, cy, in_w, tog_h, 8.0, 1.0, theme.border_focus);
         }
         draw_icon(
             &mut canvas,
             UiIcon::Moon,
-            pad_x + 17.0,
-            tog_y + tog_h * 0.5,
+            in_x + 15.0,
+            cy + tog_h * 0.5,
             ICON_SIZE_MENU,
             if enabled { theme.active_bg } else { theme.fg_icon },
         );
-        canvas.draw_text_left(text, "Night Light", pad_x + 36.0, tog_y + tog_h * 0.5, 13.0, theme.fg_main, None);
+        canvas.draw_text_left(text, "Night Light", in_x + 32.0, cy + tog_h * 0.5, 12.5, theme.fg_main, None);
         canvas.draw_text_right(
             text,
             if enabled { "On" } else { "Off" },
-            pad_x + item_w - 10.0,
-            tog_y + tog_h * 0.5,
-            12.0,
+            in_x + in_w - 10.0,
+            cy + tog_h * 0.5,
+            11.5,
             if enabled { theme.active_bg } else { theme.fg_muted },
         );
         self.hits.push(MenuHit {
-            x: pad_x,
-            y: tog_y,
-            w: item_w,
+            x: in_x,
+            y: cy,
+            w: in_w,
             h: tog_h,
             list_idx: Some(0),
             action: MenuHitAction::ToggleNightLight,
         });
+        cy += tog_h + 10.0;
 
-        let temp_y = tog_y + tog_h + 10.0;
         let temp_k = self.shell_config.night_light_temp.clamp(3000, 6500);
-        canvas.draw_text_left(text, "Color Temperature", pad_x + 4.0, temp_y + 8.0, 11.5, theme.fg_soft, None);
-        canvas.draw_text_right(text, &format!("{temp_k} K"), w - pad_x - 4.0, temp_y + 8.0, 11.5, theme.fg_main);
+        canvas.draw_text_left(text, "Color Temperature", in_x, cy + 8.0, 11.5, theme.fg_soft, None);
+        canvas.draw_text_right(text, &format!("{temp_k} K"), in_x + in_w, cy + 8.0, 11.5, theme.fg_main);
 
-        let sl_y = temp_y + 20.0;
+        let sl_y = cy + 18.0;
         let sl_cy = sl_y + sl_h * 0.5;
-        canvas.fill_rounded_rect(sl_x, sl_cy - 2.5, sl_w, 5.0, 2.5, theme.trough);
+        canvas.fill_rounded_rect(in_x, sl_cy - 2.5, in_w, 5.0, 2.5, theme.trough);
         let frac = ((temp_k - 3000) as f32 / 3500.0).clamp(0.0, 1.0);
-        let fill_w = (sl_w * frac).max(5.0);
-        canvas.fill_rounded_rect(sl_x, sl_cy - 2.5, fill_w, 5.0, 2.5, theme.scale_highlight);
-        canvas.fill_circle(sl_x + sl_w * frac, sl_cy, 6.5, theme.fg_main);
+        let fill_w = (in_w * frac).max(5.0);
+        canvas.fill_rounded_rect(in_x, sl_cy - 2.5, fill_w, 5.0, 2.5, theme.scale_highlight);
+        canvas.fill_circle(in_x + in_w * frac, sl_cy, 6.5, theme.fg_main);
         self.night_slider = Some(SliderRect {
-            x: sl_x - 6.0,
+            x: in_x - 6.0,
             y: sl_y,
-            w: sl_w + 12.0,
+            w: in_w + 12.0,
             h: sl_h,
         });
 
-        let chip_y = sl_y + sl_h + 8.0;
+        let chip_y = sl_y + sl_h + 6.0;
         let chip_gap = 6.0f32;
-        let chip_w = ((item_w - 2.0 * chip_gap) / 3.0).floor();
+        let chip_w = ((in_w - 2.0 * chip_gap) / 3.0).floor();
         let chip_h = 28.0f32;
         for (i, (k_val, lbl)) in [(3500u32, "3500K Warm"), (4500, "4500K Dusk"), (5500, "5500K Mild")]
             .iter()
             .enumerate()
         {
-            let bx = pad_x + (i as f32) * (chip_w + chip_gap);
+            let bx = in_x + (i as f32) * (chip_w + chip_gap);
             let hidx = self.hits.len();
             let hov = self.hover_hit == Some(hidx);
             let act = enabled && temp_k == *k_val;
@@ -2899,19 +2947,17 @@ impl MenuState {
             .find(|m| m.name == self.selected_display_mon)
             .cloned()
         {
-            let sep2_y = chip_y + chip_h + 10.0;
-            canvas.fill_rect(pad_x + 4.0, sep2_y, item_w - 8.0, 1.0, theme.sep);
-            let mut my = sep2_y + 9.0;
-            canvas.draw_text_left(text, "Displays", pad_x + 4.0, my + 8.0, 11.0, theme.fg_muted, None);
-            my += 20.0;
+            y += c1_h + gap;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c2_h, "MONITORS", theme, card_bd);
+            let mut my = y + 34.0;
 
             let primary_cfg = preferred_primary_monitor_from_config();
             if multi {
                 let m_cnt = self.monitors_list.len().min(4);
                 let m_gap = 6.0f32;
-                let m_w = ((item_w - ((m_cnt - 1) as f32) * m_gap) / (m_cnt as f32)).floor();
+                let m_w = ((in_w - ((m_cnt - 1) as f32) * m_gap) / (m_cnt as f32)).floor();
                 for (mi, m_item) in self.monitors_list.iter().take(4).enumerate() {
-                    let bx = pad_x + (mi as f32) * (m_w + m_gap);
+                    let bx = in_x + (mi as f32) * (m_w + m_gap);
                     let hidx = self.hits.len();
                     let mhov = self.hover_hit == Some(hidx);
                     let mact = m_item.name == mon.name;
@@ -2947,7 +2993,7 @@ impl MenuState {
                         action: MenuHitAction::SelectDisplayMonitor(m_item.name.clone()),
                     });
                 }
-                my += 34.0;
+                my += 32.0;
             }
 
             let rule_info = read_monitor_rule_from_conf(&mon.name);
@@ -2973,10 +3019,10 @@ impl MenuState {
                 format!("{cur_scale:.2}x").trim_end_matches('0').to_string()
             };
             let info_txt = format!("{} · {cur_w}×{cur_h} · {scale_lbl}", mon.name);
-            canvas.draw_text_left(text, &info_txt, pad_x + 4.0, my + 10.0, 11.5, theme.fg_soft, Some(item_w - 86.0));
+            canvas.draw_text_left(text, &info_txt, in_x, my + 10.0, 11.5, theme.fg_soft, Some(in_w - 84.0));
             if multi && !cur_is_primary {
                 let pw = 76.0f32;
-                let px = pad_x + item_w - pw;
+                let px = in_x + in_w - pw;
                 let ph_idx = self.hits.len();
                 let phov = self.hover_hit == Some(ph_idx);
                 canvas.fill_rounded_rect(
@@ -3005,14 +3051,14 @@ impl MenuState {
                     action: MenuHitAction::SetDisplayPrimary(mon.name.clone()),
                 });
             } else if cur_is_primary {
-                canvas.draw_text_right(text, "Primary", pad_x + item_w - 4.0, my + 10.0, 10.5, theme.fg_muted);
+                canvas.draw_text_right(text, "Primary", in_x + in_w, my + 10.0, 10.5, theme.fg_muted);
             }
-            my += 26.0;
+            my += 24.0;
 
-            canvas.draw_text_left(text, "Scale", pad_x + 4.0, my + 13.0, 11.5, theme.fg_soft, None);
-            let sx_start = pad_x + 48.0;
+            canvas.draw_text_left(text, "Scale", in_x, my + 13.0, 11.5, theme.fg_soft, None);
+            let sx_start = in_x + 44.0;
             let s_gap = 6.0f32;
-            let s_w = ((pad_x + item_w - sx_start - 3.0 * s_gap) / 4.0).floor();
+            let s_w = ((in_x + in_w - sx_start - 3.0 * s_gap) / 4.0).floor();
             let cur_pct = (cur_scale * 100.0).round() as i32;
             for (si, (pct, slbl)) in [(100u16, "1x"), (125, "1.25x"), (150, "1.5x"), (200, "2x")]
                 .into_iter()
@@ -3048,15 +3094,15 @@ impl MenuState {
                     action: MenuHitAction::ApplyDisplayScale(mon.name.clone(), pct),
                 });
             }
-            my += 34.0;
+            my += 32.0;
 
             if modes_count > 0 {
-                canvas.draw_text_left(text, "Resolution", pad_x + 4.0, my + 8.0, 11.5, theme.fg_soft, None);
+                canvas.draw_text_left(text, "Resolution", in_x, my + 8.0, 11.5, theme.fg_soft, None);
                 my += 18.0;
                 let r_gap = 5.0f32;
-                let r_w = ((item_w - ((modes_count - 1) as f32) * r_gap) / (modes_count as f32)).floor();
+                let r_w = ((in_w - ((modes_count - 1) as f32) * r_gap) / (modes_count as f32)).floor();
                 for (ri, &(mw, mh)) in self.display_modes.iter().take(4).enumerate() {
-                    let bx = pad_x + (ri as f32) * (r_w + r_gap);
+                    let bx = in_x + (ri as f32) * (r_w + r_gap);
                     let hidx = self.hits.len();
                     let rhov = self.hover_hit == Some(hidx);
                     let ract = mw == cur_w && mh == cur_h;
@@ -3641,19 +3687,6 @@ impl MenuState {
         Some(canvas)
     }
 
-    fn render_powerprofile(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
-        use ContextRow::Item;
-        let cur = self.power_profile.as_str();
-        let avail = self.hw_caps.has_power_profiles;
-        let rows = vec![
-            Item { icon: UiIcon::Perf, label: "Performance".into(), active: avail && cur == "performance", danger: false, action: MenuHitAction::SetPowerProfile("performance".into()) },
-            Item { icon: UiIcon::Balanced, label: "Balanced".into(), active: avail && cur == "balanced", danger: false, action: MenuHitAction::SetPowerProfile("balanced".into()) },
-            Item { icon: UiIcon::Eco, label: "Power Saver (Eco)".into(), active: avail && cur == "power-saver", danger: false, action: MenuHitAction::SetPowerProfile("power-saver".into()) },
-        ];
-        let hint = (!avail).then_some("Service unavailable (install power-profiles-daemon)");
-        self.render_simple_rows(w, scale, theme, text, "Power Profile", hint, rows)
-    }
-
     fn find_icon_name_for_appid(&self, appid: &str) -> String {
         let low = appid.trim().to_lowercase();
         if low.is_empty() {
@@ -3815,27 +3848,36 @@ impl MenuState {
     }
 
     fn render_audio(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
-        let pad_x = 10.0f32;
+        let pad_x = 12.0f32;
         let pad_y = 12.0f32;
-        let vol_h = 34.0f32;
-        let hdr_h = 24.0f32;
+        let inner_w = w - 2.0 * pad_x;
+        let in_x = pad_x + 12.0;
+        let in_w = inner_w - 24.0;
+        let hdr_h = 28.0f32;
+        let gap = 10.0f32;
+
+        // Card 1: MASTER VOLUME
+        let c1_h = 74.0f32;
+        // Card 2: OUTPUT DEVICES
         let row_h = 32.0f32;
         let row_gap = 2.0f32;
         let step = row_h + row_gap;
         let sinks_h = if self.audio_sinks.is_empty() {
-            32.0
+            34.0
         } else {
             (self.audio_sinks.len() as f32) * step - row_gap
         };
         let view_h = sinks_h.min(5.0 * step - row_gap);
+        let c2_h = 34.0 + view_h + 10.0;
+        // Card 3: APPLICATIONS
+        let stream_shown = self.audio_streams.len().min(5);
         let stream_row_h = 44.0f32;
-        let streams_extra = if self.audio_streams.is_empty() {
-            0.0
+        let c3_h = if stream_shown > 0 {
+            34.0 + (stream_shown as f32) * stream_row_h + 6.0
         } else {
-            let shown = self.audio_streams.len().min(5);
-            15.0 + hdr_h + (shown as f32) * stream_row_h
+            0.0
         };
-        let total_h = (pad_y + vol_h + 15.0 + hdr_h + view_h + streams_extra + pad_y).ceil() as u32;
+        let total_h = (pad_y + hdr_h + 8.0 + c1_h + gap + c2_h + if stream_shown > 0 { gap + c3_h } else { 0.0 } + pad_y).ceil() as u32;
 
         self.card_height = total_h;
         self.max_scroll = (sinks_h - view_h).max(0.0);
@@ -3844,28 +3886,39 @@ impl MenuState {
         let mut canvas = Canvas::new(w as u32, total_h, scale)?;
         self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
 
-        // Top volume row
-        let mute_x = pad_x + 4.0;
-        let mute_y = pad_y + 2.0;
+        let aud_ico = if self.audio_muted || self.audio_pct == 0 {
+            UiIcon::VolumeMute
+        } else {
+            UiIcon::Volume
+        };
+        Self::draw_menu_header(&mut canvas, text, pad_x, pad_y, hdr_h, aud_ico, "Audio & Volume", theme);
+        let pct_lbl = if self.audio_muted { "Muted".into() } else { format!("{}%", self.audio_pct) };
+        Self::draw_header_badge(&mut canvas, text, w - pad_x, pad_y, hdr_h, &pct_lbl, theme);
+
+        let card_bd = self.shell_config.inner_border;
+        let mut y = pad_y + hdr_h + 8.0;
+        Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c1_h, "MASTER VOLUME", theme, card_bd);
+
+        let mute_y = y + 34.0;
         let mute_w = 34.0f32;
         let mute_h = 30.0f32;
         let m_bg = if self.audio_muted { theme.alert_bg } else { theme.popover };
         let m_bd = if self.audio_muted { Rgba::new(0x5c, 0x32, 0x38, 255) } else { theme.border_strong };
         let m_fg = if self.audio_muted { theme.alert_fg } else { theme.fg_main };
-        canvas.fill_rounded_rect(mute_x, mute_y, mute_w, mute_h, 8.0, m_bg);
+        canvas.fill_rounded_rect(in_x, mute_y, mute_w, mute_h, 8.0, m_bg);
         if self.shell_config.inner_border {
-            canvas.stroke_rounded_rect(mute_x, mute_y, mute_w, mute_h, 8.0, 1.0, m_bd);
+            canvas.stroke_rounded_rect(in_x, mute_y, mute_w, mute_h, 8.0, 1.0, m_bd);
         }
         draw_icon(
             &mut canvas,
             if self.audio_muted { UiIcon::VolumeMute } else { UiIcon::Volume },
-            mute_x + mute_w * 0.5,
+            in_x + mute_w * 0.5,
             mute_y + mute_h * 0.5,
             ICON_SIZE_MENU,
             m_fg,
         );
         self.hits.push(MenuHit {
-            x: mute_x,
+            x: in_x,
             y: mute_y,
             w: mute_w,
             h: mute_h,
@@ -3873,20 +3926,14 @@ impl MenuState {
             action: MenuHitAction::ToggleMute,
         });
 
-        let pct_lbl = if self.audio_muted { "Mute".into() } else { format!("{}%", self.audio_pct) };
-        let pct_right = w - pad_x - 6.0;
-        canvas.draw_text_right(text, &pct_lbl, pct_right, mute_y + mute_h * 0.5, 12.0, theme.fg_soft);
-
-        // Slider
-        let sl_x = mute_x + mute_w + 12.0;
-        let sl_w = (pct_right - 46.0 - sl_x).max(60.0);
+        let sl_x = in_x + mute_w + 12.0;
+        let sl_w = (in_x + in_w - sl_x).max(60.0);
         let sl_cy = mute_y + mute_h * 0.5;
         canvas.fill_rounded_rect(sl_x, sl_cy - 2.5, sl_w, 5.0, 2.5, theme.trough);
         let frac = (self.audio_pct as f32 / 150.0).clamp(0.0, 1.0);
         let fill_w = (sl_w * frac).max(5.0);
         canvas.fill_rounded_rect(sl_x, sl_cy - 2.5, fill_w, 5.0, 2.5, theme.scale_highlight);
-        let knob_x = sl_x + sl_w * frac;
-        canvas.fill_circle(knob_x, sl_cy, 7.0, theme.fg_main);
+        canvas.fill_circle(sl_x + sl_w * frac, sl_cy, 7.0, theme.fg_main);
         self.slider_rect = Some(SliderRect {
             x: sl_x - 6.0,
             y: mute_y,
@@ -3894,20 +3941,17 @@ impl MenuState {
             h: mute_h,
         });
 
-        let sep_y = pad_y + vol_h + 7.0;
-        canvas.fill_rect(pad_x + 4.0, sep_y, w - 2.0 * pad_x - 8.0, 1.0, theme.sep);
+        y += c1_h + gap;
+        Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c2_h, "OUTPUT DEVICES", theme, card_bd);
 
-        let hdr_y = sep_y + 8.0;
-        canvas.draw_text_left(text, "Output Devices", pad_x + 8.0, hdr_y + 10.0, 11.0, theme.fg_muted, None);
-
-        let view_top = hdr_y + hdr_h;
+        let view_top = y + 34.0;
         self.scroll_view_top = view_top;
         self.scroll_view_h = view_h;
-        let item_w = w - 2.0 * pad_x - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
+        let item_w = in_w - if self.max_scroll > 0.0 { 10.0 } else { 0.0 };
 
         let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
         if self.audio_sinks.is_empty() {
-            view.draw_text_left(text, "No output devices found", pad_x + 8.0, 16.0, 12.0, theme.fg_muted, None);
+            view.draw_text_left(text, "No output devices found", in_x, 16.0, 12.0, theme.fg_muted, None);
         } else {
             for (i, sink) in self.audio_sinks.iter().enumerate() {
                 let ry = (i as f32) * step - self.scroll_y;
@@ -3915,16 +3959,27 @@ impl MenuState {
                     continue;
                 }
                 let hit_idx = self.hits.len();
-                let highlighted = sink.active || self.selected_idx == i || self.hover_hit == Some(hit_idx);
+                let hovered = self.hover_hit == Some(hit_idx);
+                let highlighted = sink.active || self.selected_idx == i || hovered;
+                if highlighted {
+                    view.fill_rounded_rect(
+                        in_x,
+                        ry,
+                        item_w,
+                        row_h,
+                        7.0,
+                        if hovered { theme.hover_btn } else { theme.popover },
+                    );
+                }
                 let col = if highlighted { theme.fg_main } else { theme.fg_soft };
-                view.draw_text_left(text, &sink.desc, pad_x + 10.0, ry + row_h * 0.5, 13.0, col, Some(item_w - 34.0));
+                view.draw_text_left(text, &sink.desc, in_x + 10.0, ry + row_h * 0.5, 12.5, col, Some(item_w - 32.0));
                 if sink.active {
-                    view.draw_text_right(text, "●", pad_x + item_w - 8.0, ry + row_h * 0.5, 9.0, theme.fg_main);
+                    view.draw_text_right(text, "●", in_x + item_w - 10.0, ry + row_h * 0.5, 9.0, theme.active_bg);
                 }
                 let vy0 = (view_top + ry).max(view_top);
                 let vy1 = (view_top + ry + row_h).min(view_top + view_h);
                 self.hits.push(MenuHit {
-                    x: pad_x,
+                    x: in_x,
                     y: vy0,
                     w: item_w,
                     h: (vy1 - vy0).max(0.0),
@@ -3936,31 +3991,28 @@ impl MenuState {
         canvas.blit_canvas(0.0, view_top, &view);
         self.draw_scrollbar(&mut canvas, w, view_top, view_h, sinks_h, theme);
 
-        // Per-app audio streams mixer
-        if !self.audio_streams.is_empty() {
-            let mut sy = view_top + view_h + 7.0;
-            canvas.fill_rect(pad_x + 4.0, sy, w - 2.0 * pad_x - 8.0, 1.0, theme.sep);
-            sy += 8.0;
-            canvas.draw_text_left(text, "Applications", pad_x + 8.0, sy + 10.0, 11.0, theme.fg_muted, None);
-            sy += hdr_h;
-
+        // Card 3: Per-app audio streams mixer
+        if stream_shown > 0 {
+            y += c2_h + gap;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c3_h, "APPLICATIONS", theme, card_bd);
+            let mut sy = y + 34.0;
+            let pct_right = in_x + in_w;
             for st in self.audio_streams.iter().take(5) {
-                let mb_x = pad_x + 4.0;
-                let mb_y = sy + 16.0;
                 let mb_sz = 22.0f32;
+                let mb_y = sy + 16.0;
                 let st_bg = if st.muted { theme.alert_bg } else { theme.popover };
                 let st_fg = if st.muted { theme.alert_fg } else { theme.fg_soft };
-                canvas.fill_rounded_rect(mb_x, mb_y, mb_sz, mb_sz, 6.0, st_bg);
+                canvas.fill_rounded_rect(in_x, mb_y, mb_sz, mb_sz, 6.0, st_bg);
                 draw_icon(
                     &mut canvas,
                     if st.muted { UiIcon::VolumeMute } else { UiIcon::Volume },
-                    mb_x + mb_sz * 0.5,
+                    in_x + mb_sz * 0.5,
                     mb_y + mb_sz * 0.5,
                     ICON_SIZE_BADGE,
                     st_fg,
                 );
                 self.hits.push(MenuHit {
-                    x: mb_x,
+                    x: in_x,
                     y: mb_y,
                     w: mb_sz,
                     h: mb_sz,
@@ -3968,11 +4020,11 @@ impl MenuState {
                     action: MenuHitAction::ToggleStreamMute(st.id),
                 });
 
-                canvas.draw_text_left(text, &st.name, mb_x + 2.0, sy + 8.0, 12.0, theme.fg_main, Some(w - 2.0 * pad_x - 62.0));
+                canvas.draw_text_left(text, &st.name, in_x, sy + 8.0, 11.5, theme.fg_main, Some(in_w - 50.0));
                 let spct = if st.muted { "Mute".into() } else { format!("{}%", st.pct) };
-                canvas.draw_text_right(text, &spct, pct_right, sy + 8.0, 11.5, theme.fg_soft);
+                canvas.draw_text_right(text, &spct, pct_right, sy + 8.0, 11.0, theme.fg_soft);
 
-                let st_sl_x = mb_x + mb_sz + 10.0;
+                let st_sl_x = in_x + mb_sz + 10.0;
                 let st_sl_w = (pct_right - st_sl_x).max(60.0);
                 let st_cy = mb_y + mb_sz * 0.5;
                 canvas.fill_rounded_rect(st_sl_x, st_cy - 2.0, st_sl_w, 4.0, 2.0, theme.trough);
@@ -3998,15 +4050,44 @@ impl MenuState {
     }
 
     fn render_fan(&mut self, w: f32, scale: i32, theme: &Theme, text: &mut TextEngine) -> Option<Canvas> {
-        let pad_x = 10.0f32;
+        let pad_x = 12.0f32;
         let pad_y = 12.0f32;
-        let total_h: u32 = if !self.fan_state.present {
-            98
-        } else if !self.fan_state.writable {
-            if self.fan_state.rpm2 != "—" { 142 } else { 120 }
+        let inner_w = w - 2.0 * pad_x;
+        let in_x = pad_x + 12.0;
+        let in_w = inner_w - 24.0;
+        let hdr_h = 28.0f32;
+        let gap = 10.0f32;
+
+        // Card 1: System Monitor (3 rings: CPU, RAM, GPU)
+        let c1_h = 128.0f32;
+        // Card 2: Power Mode
+        let has_pp = self.hw_caps.has_power_profiles;
+        let c2_h = if has_pp { 70.0f32 } else { 52.0f32 };
+        // Card 3: Cooling & Fans
+        let has_fan = self.fan_state.present;
+        let has_fan2 = self.fan_state.writable || self.fan_state.rpm2 != "—";
+        let fan_row1_h = if self.fan_state.duty1.is_some() { 30.0f32 } else { 22.0f32 };
+        let fan_row2_h = if has_fan2 {
+            if self.fan_state.duty2.is_some() { 30.0f32 } else { 22.0f32 }
         } else {
-            256
+            0.0f32
         };
+        let c3_h = if has_fan {
+            let ctrl_h = if self.fan_state.writable { 100.0f32 } else { 24.0f32 };
+            32.0 + fan_row1_h + fan_row2_h + ctrl_h + 10.0
+        } else {
+            0.0f32
+        };
+        let total_h = (pad_y
+            + hdr_h
+            + 8.0
+            + c1_h
+            + gap
+            + c2_h
+            + if has_fan { gap + c3_h } else { 0.0 }
+            + pad_y)
+            .ceil() as u32;
+
         self.card_height = total_h;
         self.max_scroll = 0.0;
 
@@ -4014,155 +4095,342 @@ impl MenuState {
         self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
 
         // Header
-        draw_icon(&mut canvas, UiIcon::Fan, pad_x + 14.0, pad_y + 12.0, ICON_SIZE_MENU, theme.fg_main);
-        canvas.draw_text_left(text, "Fan", pad_x + 28.0, pad_y + 12.0, 12.5, theme.fg_main, None);
-        let tw = text.measure_width(&self.fan_state.temp, 12.0) + 18.0;
-        let tx = w - pad_x - 6.0 - tw;
-        canvas.fill_rounded_rect(tx, pad_y + 1.0, tw, 22.0, 7.0, theme.popover);
-        canvas.draw_text_center(text, &self.fan_state.temp, tx + tw * 0.5, pad_y + 12.0, 12.0, theme.fg_main, None);
+        draw_icon(
+            &mut canvas,
+            UiIcon::Fan,
+            pad_x + 14.0,
+            pad_y + hdr_h * 0.5,
+            ICON_SIZE_MENU,
+            theme.fg_main,
+        );
+        canvas.draw_text_left(
+            text,
+            "Performance & Cooling",
+            pad_x + 30.0,
+            pad_y + hdr_h * 0.5,
+            13.0,
+            theme.fg_main,
+            None,
+        );
 
-        if !self.fan_state.present {
-            canvas.draw_text_left(
-                text,
-                "No fan control or hwmon sensors detected",
-                pad_x + 8.0,
-                pad_y + 48.0,
-                11.5,
-                theme.fg_muted,
-                Some(w - 2.0 * pad_x - 16.0),
-            );
-            return Some(canvas);
+        let pp_short = match self.power_profile.as_str() {
+            "performance" => Some("Perf"),
+            "balanced" => Some("Bal"),
+            "power-saver" => Some("Eco"),
+            _ => None,
+        };
+        let temp_txt = if self.fan_state.temp != "—" && !self.fan_state.temp.is_empty() {
+            self.fan_state.temp.clone()
+        } else if let Some(tc) = self.sys_stats.cpu_temp_c {
+            format!("{tc}°C")
+        } else {
+            String::new()
+        };
+        let badge = match (temp_txt.is_empty(), pp_short.filter(|_| has_pp)) {
+            (false, Some(p)) => format!("{temp_txt} · {p}"),
+            (false, None) => temp_txt,
+            (true, Some(p)) => p.to_string(),
+            (true, None) => format!("{}%", self.sys_stats.cpu_pct),
+        };
+        let bw = text.measure_width(&badge, 11.0) + 16.0;
+        let bx = w - pad_x - bw;
+        canvas.fill_rounded_rect(bx, pad_y + 2.0, bw, 24.0, 7.0, theme.popover);
+        canvas.draw_text_center(
+            text,
+            &badge,
+            bx + bw * 0.5,
+            pad_y + 14.0,
+            11.0,
+            theme.fg_main,
+            None,
+        );
+
+        // Card 1: SYSTEM MONITOR (3 Circular Progress Rings)
+        let card_bd = self.shell_config.inner_border;
+        let mut y = pad_y + hdr_h + 8.0;
+        Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c1_h, "SYSTEM MONITOR", theme, card_bd);
+
+        let track_col = Rgba::new(theme.fg_main.r, theme.fg_main.g, theme.fg_main.b, 26);
+        let ring_color = |pct: u8| -> Rgba {
+            if pct >= 86 {
+                Rgba::new(238, 102, 102, 245)
+            } else if pct >= 70 {
+                Rgba::new(240, 178, 72, 245)
+            } else {
+                theme.active_bg
+            }
+        };
+
+        let ring_r = 27.0f32;
+        let ring_thick = 5.5f32;
+        let ring_cy = y + 61.0;
+        let col_w = inner_w / 3.0;
+
+        let cpu_sub = self
+            .sys_stats
+            .cpu_temp_c
+            .map(|c| format!("{c}°C"))
+            .unwrap_or_else(|| "Load".to_string());
+        let ram_sub = if self.sys_stats.ram_total_gib > 0.1 {
+            format!(
+                "{:.1}/{:.0}G",
+                self.sys_stats.ram_used_gib, self.sys_stats.ram_total_gib
+            )
+        } else {
+            "Memory".to_string()
+        };
+        let gpu_pct_opt = self.sys_stats.gpu_pct;
+        let gpu_center = gpu_pct_opt
+            .map(|p| format!("{p}%"))
+            .unwrap_or_else(|| "—".to_string());
+        let gpu_sub = if let Some(gc) = self.sys_stats.gpu_temp_c {
+            format!("{gc}°C")
+        } else if let Some(vm) = self.sys_stats.vram_used_mib {
+            format!("{vm}M")
+        } else {
+            "N/A".to_string()
+        };
+
+        let rings: [(f32, &str, String, String, Rgba); 3] = [
+            (
+                self.sys_stats.cpu_pct as f32 / 100.0,
+                "CPU",
+                format!("{}%", self.sys_stats.cpu_pct),
+                cpu_sub,
+                ring_color(self.sys_stats.cpu_pct),
+            ),
+            (
+                self.sys_stats.ram_pct as f32 / 100.0,
+                "RAM",
+                format!("{}%", self.sys_stats.ram_pct),
+                ram_sub,
+                ring_color(self.sys_stats.ram_pct),
+            ),
+            (
+                gpu_pct_opt.unwrap_or(0) as f32 / 100.0,
+                "GPU",
+                gpu_center,
+                gpu_sub,
+                if let Some(gp) = gpu_pct_opt {
+                    ring_color(gp)
+                } else {
+                    track_col
+                },
+            ),
+        ];
+
+        for (ri, (frac, title, center_lbl, sub_lbl, fill_col)) in rings.iter().enumerate() {
+            let rcx = pad_x + col_w * (ri as f32 + 0.5);
+            canvas.draw_progress_ring(rcx, ring_cy, ring_r, ring_thick, *frac, track_col, *fill_col);
+            canvas.draw_text_center(text, center_lbl, rcx, ring_cy, 12.5, theme.fg_main, None);
+            canvas.draw_text_center(text, title, rcx, ring_cy + ring_r + 13.0, 11.5, theme.fg_soft, None);
+            canvas.draw_text_center(text, sub_lbl, rcx, ring_cy + ring_r + 27.0, 10.0, theme.fg_muted, None);
         }
 
-        // Stats
-        let mut y = pad_y + 34.0;
-        let stat1 = match self.fan_state.duty1 {
-            Some(d) => format!("{} · {d}%", self.fan_state.rpm1),
-            None => self.fan_state.rpm1.clone(),
-        };
-        let stat2 = match self.fan_state.duty2 {
-            Some(d) => format!("{} · {d}%", self.fan_state.rpm2),
-            None => self.fan_state.rpm2.clone(),
-        };
-        canvas.draw_text_left(text, "CPU Fan", pad_x + 8.0, y + 10.0, 12.0, theme.fg_muted, None);
-        canvas.draw_text_right(text, &stat1, w - pad_x - 8.0, y + 10.0, 12.0, theme.fg_soft);
-        y += 22.0;
-        if self.fan_state.writable || self.fan_state.rpm2 != "—" {
-            canvas.draw_text_left(text, "System Fan", pad_x + 8.0, y + 10.0, 12.0, theme.fg_muted, None);
-            canvas.draw_text_right(text, &stat2, w - pad_x - 8.0, y + 10.0, 12.0, theme.fg_soft);
-            y += 22.0;
-        }
-
-        if !self.fan_state.writable {
-            y += 6.0;
-            canvas.fill_rect(pad_x + 4.0, y, w - 2.0 * pad_x - 8.0, 1.0, theme.sep);
-            y += 12.0;
+        // Card 2: POWER MODE (3-column segmented selector)
+        y += c1_h + gap;
+        Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c2_h, "POWER MODE", theme, card_bd);
+        if has_pp {
+            let seg_gap = 6.0f32;
+            let seg_w = ((in_w - 2.0 * seg_gap) / 3.0).floor();
+            let seg_h = 30.0f32;
+            let seg_y = y + 30.0;
+            for (pi, (ico, lbl, key)) in [
+                (UiIcon::Eco, "Eco", "power-saver"),
+                (UiIcon::Balanced, "Balanced", "balanced"),
+                (UiIcon::Perf, "Performance", "performance"),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let sx = in_x + (pi as f32) * (seg_w + seg_gap);
+                let act = self.power_profile == *key;
+                let hidx = self.hits.len();
+                let hov = self.hover_hit == Some(hidx);
+                let bg = if act {
+                    theme.active_bg
+                } else if hov {
+                    theme.hover_btn
+                } else {
+                    theme.popover
+                };
+                let fg = if act {
+                    theme.fg_dark
+                } else if hov {
+                    theme.fg_main
+                } else {
+                    theme.fg_soft
+                };
+                canvas.fill_rounded_rect(sx, seg_y, seg_w, seg_h, 8.0, bg);
+                if !act && self.shell_config.inner_border {
+                    canvas.stroke_rounded_rect(sx, seg_y, seg_w, seg_h, 8.0, 1.0, theme.border);
+                }
+                let txt_w = text.measure_width(lbl, 11.5);
+                let total_cw = ICON_SIZE_MENU + 5.0 + txt_w;
+                let cx0 = sx + (seg_w - total_cw) * 0.5;
+                draw_icon(
+                    &mut canvas,
+                    *ico,
+                    cx0 + ICON_SIZE_MENU * 0.5,
+                    seg_y + seg_h * 0.5,
+                    ICON_SIZE_MENU,
+                    fg,
+                );
+                canvas.draw_text_left(
+                    text,
+                    lbl,
+                    cx0 + ICON_SIZE_MENU + 5.0,
+                    seg_y + seg_h * 0.5,
+                    11.5,
+                    fg,
+                    None,
+                );
+                self.hits.push(MenuHit {
+                    x: sx,
+                    y: seg_y,
+                    w: seg_w,
+                    h: seg_h,
+                    list_idx: None,
+                    action: MenuHitAction::SetPowerProfile((*key).into()),
+                });
+            }
+        } else {
             canvas.draw_text_left(
                 text,
-                "Read-only Linux hwmon sensors",
-                pad_x + 8.0,
-                y + 6.0,
+                "power-profiles-daemon unavailable",
+                in_x,
+                y + 34.0,
                 11.0,
                 theme.fg_muted,
-                None,
+                Some(in_w),
             );
-            return Some(canvas);
         }
 
-        y += 6.0;
-        canvas.fill_rect(pad_x + 4.0, y, w - 2.0 * pad_x - 8.0, 1.0, theme.sep);
-        y += 8.0;
+        // Card 3: COOLING & FANS
+        if has_fan {
+            y += c2_h + gap;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c3_h, "COOLING & FANS", theme, card_bd);
+            let mut fy = y + 32.0;
 
-        let item_w = w - 2.0 * pad_x;
-        let row_h = 31.0f32;
-        for (i, (ico, label, mode_key)) in [
-            (UiIcon::Balanced, "Auto (BIOS)", "auto"),
-            (UiIcon::FanMid, "Custom Curve", "curve"),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let is_act = self.fan_state.mode == *mode_key;
-            let hit_idx = self.hits.len();
-            let hov = self.hover_hit == Some(hit_idx);
-            let highlighted = is_act || self.selected_idx == i || hov;
-            if highlighted {
-                canvas.fill_rounded_rect(
-                    pad_x,
-                    y,
-                    item_w,
-                    row_h,
-                    8.0,
-                    if hov || self.selected_idx == i { theme.elevated } else { theme.popover },
-                );
-            }
-            let fg = if highlighted { theme.fg_main } else { theme.fg_soft };
-            draw_icon(
-                &mut canvas,
-                *ico,
-                pad_x + 17.0,
-                y + row_h * 0.5,
-                ICON_SIZE_MENU,
-                if is_act { theme.active_bg } else if highlighted { theme.fg_main } else { theme.fg_icon },
-            );
-            canvas.draw_text_left(text, label, pad_x + 36.0, y + row_h * 0.5, 13.0, fg, None);
-            if is_act {
-                canvas.draw_text_right(text, "●", pad_x + item_w - 10.0, y + row_h * 0.5, 9.0, theme.active_bg);
-            }
-            self.hits.push(MenuHit {
-                x: pad_x,
-                y,
-                w: item_w,
-                h: row_h,
-                list_idx: Some(i),
-                action: MenuHitAction::SetFanMode((*mode_key).into()),
-            });
-            y += row_h + 2.0;
-        }
-
-        y += 5.0;
-        canvas.fill_rect(pad_x + 4.0, y, w - 2.0 * pad_x - 8.0, 1.0, theme.sep);
-        y += 8.0;
-        canvas.draw_text_left(text, "Fixed Level", pad_x + 8.0, y + 8.0, 11.0, theme.fg_muted, None);
-        y += 22.0;
-
-        let btn_gap = 6.0f32;
-        let btn_w = ((item_w - 8.0 - 5.0 * btn_gap) / 6.0).floor();
-        let btn_h = 32.0f32;
-        let mut bx = pad_x + 4.0;
-        for lvl in 0..=5 {
-            let lstr = lvl.to_string();
-            let active = self.fan_state.mode == "fixed" && self.fan_state.level == lstr;
-            let hit_idx = self.hits.len();
-            let hovered = self.hover_hit == Some(hit_idx);
-            let bg = if active {
-                theme.active_bg
-            } else if hovered {
-                theme.hover_btn
-            } else {
-                theme.popover
+            let draw_fan_row = |canvas: &mut Canvas, text: &mut TextEngine, row_y: f32, name: &str, rpm: &str, duty: Option<u8>| {
+                let stat = match duty {
+                    Some(d) => format!("{rpm} · {d}%"),
+                    None => rpm.to_string(),
+                };
+                canvas.draw_text_left(text, name, in_x, row_y + 9.0, 11.5, theme.fg_soft, None);
+                canvas.draw_text_right(text, &stat, in_x + in_w, row_y + 9.0, 11.5, theme.fg_main);
+                if let Some(d) = duty {
+                    let bar_y = row_y + 20.0;
+                    canvas.fill_rounded_rect(in_x, bar_y, in_w, 4.0, 2.0, theme.popover);
+                    let fw = (in_w * (d.min(100) as f32 / 100.0)).max(if d > 0 { 4.0 } else { 0.0 });
+                    if fw > 0.0 {
+                        canvas.fill_rounded_rect(in_x, bar_y, fw, 4.0, 2.0, theme.active_bg);
+                    }
+                }
             };
-            let fg = if active {
-                theme.fg_dark
-            } else if hovered {
-                theme.fg_main
-            } else {
-                theme.fg_soft
-            };
-            canvas.fill_rounded_rect(bx, y, btn_w, btn_h, 8.0, bg);
-            if !active && self.shell_config.inner_border {
-                canvas.stroke_rounded_rect(bx, y, btn_w, btn_h, 8.0, 1.0, theme.border_strong);
+
+            draw_fan_row(&mut canvas, text, fy, "CPU Fan", &self.fan_state.rpm1, self.fan_state.duty1);
+            fy += fan_row1_h;
+            if has_fan2 {
+                draw_fan_row(&mut canvas, text, fy, "System Fan", &self.fan_state.rpm2, self.fan_state.duty2);
+                fy += fan_row2_h;
             }
-            canvas.draw_text_center(text, &lstr, bx + btn_w * 0.5, y + btn_h * 0.5, 12.5, fg, None);
-            self.hits.push(MenuHit {
-                x: bx,
-                y,
-                w: btn_w,
-                h: btn_h,
-                list_idx: None,
-                action: MenuHitAction::SetFanMode(format!("fixed-{lvl}")),
-            });
-            bx += btn_w + btn_gap;
+
+            if self.fan_state.writable {
+                fy += 6.0;
+                let mode_gap = 6.0f32;
+                let mode_w = ((in_w - mode_gap) / 2.0).floor();
+                let mode_h = 30.0f32;
+                for (mi, (ico, lbl, key)) in [
+                    (UiIcon::Balanced, "Auto (BIOS)", "auto"),
+                    (UiIcon::FanMid, "Custom Curve", "curve"),
+                ]
+                .iter()
+                .enumerate()
+                {
+                    let mx = in_x + (mi as f32) * (mode_w + mode_gap);
+                    let is_act = self.fan_state.mode == *key;
+                    let hidx = self.hits.len();
+                    let hov = self.hover_hit == Some(hidx);
+                    let bg = if is_act {
+                        theme.active_bg
+                    } else if hov {
+                        theme.hover_btn
+                    } else {
+                        theme.popover
+                    };
+                    let fg = if is_act {
+                        theme.fg_dark
+                    } else if hov {
+                        theme.fg_main
+                    } else {
+                        theme.fg_soft
+                    };
+                    canvas.fill_rounded_rect(mx, fy, mode_w, mode_h, 8.0, bg);
+                    if !is_act && self.shell_config.inner_border {
+                        canvas.stroke_rounded_rect(mx, fy, mode_w, mode_h, 8.0, 1.0, theme.border);
+                    }
+                    let txt_w = text.measure_width(lbl, 11.5);
+                    let total_cw = ICON_SIZE_MENU + 6.0 + txt_w;
+                    let cx0 = mx + (mode_w - total_cw) * 0.5;
+                    draw_icon(&mut canvas, *ico, cx0 + ICON_SIZE_MENU * 0.5, fy + mode_h * 0.5, ICON_SIZE_MENU, fg);
+                    canvas.draw_text_left(text, lbl, cx0 + ICON_SIZE_MENU + 6.0, fy + mode_h * 0.5, 11.5, fg, None);
+                    self.hits.push(MenuHit {
+                        x: mx,
+                        y: fy,
+                        w: mode_w,
+                        h: mode_h,
+                        list_idx: Some(mi),
+                        action: MenuHitAction::SetFanMode((*key).into()),
+                    });
+                }
+
+                fy += mode_h + 10.0;
+                canvas.draw_text_left(text, "Fixed Speed Level", in_x, fy + 6.0, 10.5, theme.fg_muted, None);
+                fy += 16.0;
+
+                let btn_gap = 6.0f32;
+                let btn_w = ((in_w - 5.0 * btn_gap) / 6.0).floor();
+                let btn_h = 30.0f32;
+                let mut fbx = in_x;
+                for lvl in 0..=5 {
+                    let lstr = lvl.to_string();
+                    let active = self.fan_state.mode == "fixed" && self.fan_state.level == lstr;
+                    let hidx = self.hits.len();
+                    let hovered = self.hover_hit == Some(hidx);
+                    let bg = if active {
+                        theme.active_bg
+                    } else if hovered {
+                        theme.hover_btn
+                    } else {
+                        theme.popover
+                    };
+                    let fg = if active {
+                        theme.fg_dark
+                    } else if hovered {
+                        theme.fg_main
+                    } else {
+                        theme.fg_soft
+                    };
+                    canvas.fill_rounded_rect(fbx, fy, btn_w, btn_h, 8.0, bg);
+                    if !active && self.shell_config.inner_border {
+                        canvas.stroke_rounded_rect(fbx, fy, btn_w, btn_h, 8.0, 1.0, theme.border_strong);
+                    }
+                    canvas.draw_text_center(text, &lstr, fbx + btn_w * 0.5, fy + btn_h * 0.5, 12.0, fg, None);
+                    self.hits.push(MenuHit {
+                        x: fbx,
+                        y: fy,
+                        w: btn_w,
+                        h: btn_h,
+                        list_idx: None,
+                        action: MenuHitAction::SetFanMode(format!("fixed-{lvl}")),
+                    });
+                    fbx += btn_w + btn_gap;
+                }
+            } else {
+                fy += 6.0;
+                canvas.draw_text_left(text, "Read-only Linux hwmon sensors", in_x, fy + 6.0, 10.5, theme.fg_muted, None);
+            }
         }
         Some(canvas)
     }
@@ -4171,53 +4439,84 @@ impl MenuState {
         let pad_x = 12.0f32;
         let pad_y = 12.0f32;
         let inner_w = w - 2.0 * pad_x;
+        let in_x = pad_x + 12.0;
+        let in_w = inner_w - 24.0;
         let hdr_h = 28.0f32;
-        let active_h = if self.network_state.kind != NetworkKind::Offline { 56.0 } else { 26.0 };
-        let eth_h = if self.network_state.ethernet_plugged
-            && !self.network_state.ethernet_connected
-            && !self.network_state.ethernet_device.is_empty()
-        {
-            40.0
-        } else {
-            0.0
-        };
-        let pw_h = if self.net_pw_ssid.is_some() { 92.0 } else { 0.0 };
-        let banner_h = if self.network_busy || self.network_status_msg.is_some() { 22.0 } else { 0.0 };
+        let seg_h = 28.0f32;
+        let gap = 10.0f32;
+        let card_bd = self.shell_config.inner_border;
 
-        let row_h = 32.0f32;
-        let row_gap = 2.0f32;
-        let step = row_h + row_gap;
-        let nets_hdr_h = 24.0f32;
-        let nets_h = if !self.network_state.wifi_enabled || self.network_state.networks.is_empty() {
-            32.0
+        let is_bt = self.conn_tab == ConnectionsTab::Bluetooth;
+        let bt_count = self.bt_state.devices.len();
+
+        let (total_h, list_total_h, view_h) = if !is_bt {
+            let active_body = if self.network_state.kind != NetworkKind::Offline { 52.0 } else { 26.0 };
+            let eth_h = if self.network_state.ethernet_plugged
+                && !self.network_state.ethernet_connected
+                && !self.network_state.ethernet_device.is_empty()
+            {
+                38.0
+            } else {
+                0.0
+            };
+            let c1_h = 34.0 + active_body + eth_h + 6.0;
+            let pw_h = if self.net_pw_ssid.is_some() { 94.0 } else { 0.0 };
+            let banner_h = if self.network_busy || self.network_status_msg.is_some() { 20.0 } else { 0.0 };
+
+            let row_h = 32.0f32;
+            let row_gap = 2.0f32;
+            let step = row_h + row_gap;
+            let nets_h = if !self.network_state.wifi_enabled || self.network_state.networks.is_empty() {
+                32.0
+            } else {
+                (self.network_state.networks.len() as f32) * step - row_gap
+            };
+            let vh = nets_h.min(6.0 * step - row_gap);
+            let c2_h = 32.0 + vh + 10.0;
+            let footer_h = 36.0f32;
+            let th = (pad_y + hdr_h + 8.0 + seg_h + gap + c1_h + pw_h + banner_h + gap + c2_h + 8.0 + footer_h + pad_y).ceil() as u32;
+            (th, nets_h, vh)
         } else {
-            (self.network_state.networks.len() as f32) * step - row_gap
+            let banner_h = if self.bt_busy || self.bt_status_msg.is_some() { 20.0 } else { 0.0 };
+            let row_h = 38.0f32;
+            let row_gap = 4.0f32;
+            let step = row_h + row_gap;
+            let devs_h = if !self.bt_state.available || !self.bt_state.powered || self.bt_state.devices.is_empty() {
+                36.0
+            } else {
+                (self.bt_state.devices.len() as f32) * step - row_gap
+            };
+            let vh = devs_h.min(6.0 * step - row_gap);
+            let card_h = 32.0 + vh + 10.0;
+            let footer_h = 36.0f32;
+            let th = (pad_y + hdr_h + 8.0 + seg_h + gap + banner_h + card_h + 8.0 + footer_h + pad_y).ceil() as u32;
+            (th, devs_h, vh)
         };
-        let view_h = nets_h.min(6.0 * step - row_gap);
-        let footer_h = 40.0f32;
-        let total_h = (pad_y + hdr_h + 10.0 + active_h + eth_h + pw_h + banner_h + 10.0 + nets_hdr_h + view_h + footer_h + pad_y).ceil() as u32;
 
         self.card_height = total_h;
-        self.max_scroll = (nets_h - view_h).max(0.0);
+        self.max_scroll = (list_total_h - view_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, self.max_scroll);
 
         let mut canvas = Canvas::new(w as u32, total_h, scale)?;
         self.draw_card_frame(&mut canvas, w, total_h as f32, theme);
 
-        // Header
-        let hdr_ico = match self.network_state.kind {
-            NetworkKind::Ethernet => UiIcon::Ethernet,
-            NetworkKind::Wifi => crate::bar::wifi_icon_for_signal(self.network_state.signal),
-            NetworkKind::Offline => UiIcon::WifiOff,
+        // Unified Header
+        let hdr_ico = if is_bt {
+            UiIcon::Bluetooth
+        } else {
+            match self.network_state.kind {
+                NetworkKind::Ethernet => UiIcon::Ethernet,
+                NetworkKind::Wifi => crate::bar::wifi_icon_for_signal(self.network_state.signal),
+                NetworkKind::Offline => UiIcon::WifiOff,
+            }
         };
-        draw_icon(&mut canvas, hdr_ico, pad_x + 12.0, pad_y + hdr_h * 0.5, ICON_SIZE_MENU, theme.fg_main);
-        canvas.draw_text_left(text, "Network", pad_x + 28.0, pad_y + hdr_h * 0.5, 13.0, theme.fg_main, None);
+        Self::draw_menu_header(&mut canvas, text, pad_x, pad_y, hdr_h, hdr_ico, "Connections", theme);
 
-        let wifi_btn_w = 78.0f32;
+        let pwr_btn_w = 78.0f32;
         let ref_w = 26.0f32;
         let btn_h = 26.0f32;
-        let wifi_x = w - pad_x - wifi_btn_w;
-        let ref_x = wifi_x - 6.0 - ref_w;
+        let pwr_x = w - pad_x - pwr_btn_w;
+        let ref_x = pwr_x - 6.0 - ref_w;
 
         let r_idx = self.hits.len();
         let r_hov = self.hover_hit == Some(r_idx);
@@ -4229,324 +4528,544 @@ impl MenuState {
             w: ref_w,
             h: btn_h,
             list_idx: None,
-            action: MenuHitAction::RefreshNetwork,
+            action: if is_bt { MenuHitAction::ScanBluetooth } else { MenuHitAction::RefreshNetwork },
         });
 
-        let w_on = self.network_state.wifi_enabled;
-        let w_idx = self.hits.len();
-        let w_hov = self.hover_hit == Some(w_idx);
-        let w_bg = if w_on {
+        let p_on = if is_bt { self.bt_state.powered } else { self.network_state.wifi_enabled };
+        let p_idx = self.hits.len();
+        let p_hov = self.hover_hit == Some(p_idx);
+        let p_bg = if p_on {
             theme.active_bg
-        } else if w_hov {
+        } else if p_hov {
             theme.hover_btn
         } else {
             theme.popover
         };
-        let w_fg = if w_on { theme.fg_dark } else { theme.fg_soft };
-        canvas.fill_rounded_rect(wifi_x, pad_y + 1.0, wifi_btn_w, btn_h, 7.0, w_bg);
-        canvas.draw_text_center(
-            text,
-            if w_on { "Wi-Fi On" } else { "Wi-Fi Off" },
-            wifi_x + wifi_btn_w * 0.5,
-            pad_y + 1.0 + btn_h * 0.5,
-            11.0,
-            w_fg,
-            None,
-        );
+        let p_fg = if p_on { theme.fg_dark } else { theme.fg_soft };
+        let p_lbl = if is_bt {
+            if p_on { "BT On" } else { "BT Off" }
+        } else if p_on {
+            "Wi-Fi On"
+        } else {
+            "Wi-Fi Off"
+        };
+        canvas.fill_rounded_rect(pwr_x, pad_y + 1.0, pwr_btn_w, btn_h, 7.0, p_bg);
+        canvas.draw_text_center(text, p_lbl, pwr_x + pwr_btn_w * 0.5, pad_y + 1.0 + btn_h * 0.5, 11.0, p_fg, None);
         self.hits.push(MenuHit {
-            x: wifi_x,
+            x: pwr_x,
             y: pad_y + 1.0,
-            w: wifi_btn_w,
+            w: pwr_btn_w,
             h: btn_h,
             list_idx: None,
-            action: MenuHitAction::ToggleWifi,
+            action: if is_bt { MenuHitAction::ToggleBluetoothPower } else { MenuHitAction::ToggleWifi },
         });
 
-        let mut y = pad_y + hdr_h + 10.0;
-
-        // Active Connection Summary
-        if self.network_state.kind != NetworkKind::Offline {
-            canvas.fill_rounded_rect(pad_x, y, inner_w, active_h, 10.0, theme.dialog);
-            if self.shell_config.inner_border {
-                canvas.stroke_rounded_rect(pad_x, y, inner_w, active_h, 10.0, 1.0, theme.border);
+        // Segmented Tab Bar: Wi-Fi & LAN | Bluetooth (N)
+        let mut y = pad_y + hdr_h + 8.0;
+        canvas.fill_rounded_rect(pad_x, y, inner_w, seg_h, 8.0, theme.popover);
+        let tab_w = (inner_w - 8.0) * 0.5;
+        let bt_lbl = if self.bt_state.available && bt_count > 0 {
+            format!("Bluetooth ({bt_count})")
+        } else {
+            "Bluetooth".to_string()
+        };
+        let tabs = [
+            (ConnectionsTab::Network, "Wi-Fi & LAN".to_string(), pad_x + 3.0),
+            (ConnectionsTab::Bluetooth, bt_lbl, pad_x + 5.0 + tab_w),
+        ];
+        for (tab, label, tx) in tabs {
+            let active = self.conn_tab == tab;
+            let hit_i = self.hits.len();
+            let hov = self.hover_hit == Some(hit_i);
+            let bg = if active {
+                theme.active_bg
+            } else if hov {
+                theme.hover_btn
+            } else {
+                Rgba::new(0, 0, 0, 0)
+            };
+            let fg = if active { theme.fg_dark } else { theme.fg_soft };
+            if bg.a > 0 {
+                canvas.fill_rounded_rect(tx, y + 3.0, tab_w, seg_h - 6.0, 6.0, bg);
             }
-            let disc_w = 78.0f32;
-            let disc_h = 24.0f32;
-            let disc_x = pad_x + inner_w - 8.0 - disc_w;
-            let disc_y = y + 8.0;
-            let d_idx = self.hits.len();
-            let d_hov = self.hover_hit == Some(d_idx);
-            canvas.fill_rounded_rect(
-                disc_x,
-                disc_y,
-                disc_w,
-                disc_h,
-                6.0,
-                if d_hov { theme.hover_btn } else { theme.popover },
-            );
-            canvas.draw_text_center(text, "Disconnect", disc_x + disc_w * 0.5, disc_y + disc_h * 0.5, 10.5, theme.fg_soft, None);
+            canvas.draw_text_center(text, &label, tx + tab_w * 0.5, y + seg_h * 0.5, 11.5, fg, Some(tab_w - 10.0));
             self.hits.push(MenuHit {
-                x: disc_x,
-                y: disc_y,
-                w: disc_w,
-                h: disc_h,
+                x: tx,
+                y: y + 3.0,
+                w: tab_w,
+                h: seg_h - 6.0,
                 list_idx: None,
-                action: MenuHitAction::DisconnectNetwork(self.network_state.active_device.clone()),
+                action: MenuHitAction::SetConnectionsTab(tab),
             });
+        }
+        y += seg_h + gap;
 
-            draw_icon(&mut canvas, hdr_ico, pad_x + 16.0, y + 19.0, ICON_SIZE_MENU, theme.active_bg);
-            let title = if self.network_state.active_name.is_empty() {
-                "Connected".to_string()
-            } else {
-                self.network_state.active_name.clone()
-            };
-            canvas.draw_text_left(text, &title, pad_x + 32.0, y + 19.0, 12.5, theme.fg_main, Some(inner_w - disc_w - 46.0));
-            let mut sub_parts = Vec::new();
-            if !self.network_state.active_device.is_empty() {
-                sub_parts.push(self.network_state.active_device.clone());
-            }
-            if !self.network_state.ip_addr.is_empty() {
-                sub_parts.push(self.network_state.ip_addr.clone());
-            }
-            let sub = if sub_parts.is_empty() {
-                "Connected".to_string()
-            } else {
-                sub_parts.join(" · ")
-            };
-            let vpn_reserve = if let Some(ref vpn) = self.network_state.vpn_name {
-                let vpn_lbl = vpn.as_str();
-                let vw = (text.measure_width(vpn_lbl, 10.0) + 22.0).min(115.0);
-                let vx = pad_x + inner_w - 8.0 - vw;
-                canvas.fill_rounded_rect(vx, y + 31.0, vw, 18.0, 5.0, theme.popover);
-                draw_icon(&mut canvas, UiIcon::Shield, vx + 9.0, y + 40.0, ICON_SIZE_BADGE, theme.active_bg);
-                canvas.draw_text_left(text, vpn_lbl, vx + 17.0, y + 40.0, 10.0, theme.fg_soft, Some(vw - 21.0));
-                vw + 8.0
+        if !is_bt {
+            // Card 1: ACTIVE CONNECTION
+            let active_body = if self.network_state.kind != NetworkKind::Offline { 52.0 } else { 26.0 };
+            let eth_h = if self.network_state.ethernet_plugged
+                && !self.network_state.ethernet_connected
+                && !self.network_state.ethernet_device.is_empty()
+            {
+                38.0
             } else {
                 0.0
             };
-            canvas.draw_text_left(text, &sub, pad_x + 32.0, y + 39.0, 10.5, theme.fg_muted, Some((inner_w - 42.0 - vpn_reserve).max(40.0)));
-            y += active_h;
-        } else {
-            let off_txt = if self.network_state.wifi_enabled {
-                "Not connected"
-            } else {
-                "Not connected · Wi-Fi disabled"
-            };
-            canvas.draw_text_left(text, off_txt, pad_x + 6.0, y + 12.0, 11.5, theme.fg_muted, None);
-            y += active_h;
-        }
+            let c1_h = 34.0 + active_body + eth_h + 6.0;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c1_h, "ACTIVE CONNECTION", theme, card_bd);
+            let mut cy = y + 32.0;
 
-        // Ethernet Connect row if cable plugged in and not active
-        if eth_h > 0.0 {
-            y += 6.0;
-            let row_w = inner_w;
-            canvas.fill_rounded_rect(pad_x, y, row_w, 32.0, 8.0, theme.dialog);
-            draw_icon(&mut canvas, UiIcon::Ethernet, pad_x + 16.0, y + 16.0, ICON_SIZE_MENU, theme.fg_icon);
-            canvas.draw_text_left(
-                text,
-                &format!("Ethernet ({})", self.network_state.ethernet_device),
-                pad_x + 32.0,
-                y + 16.0,
-                12.0,
-                theme.fg_main,
-                Some(row_w - 110.0),
-            );
-            let cb_w = 66.0f32;
-            let cb_x = pad_x + row_w - cb_w - 6.0;
-            let c_idx = self.hits.len();
-            let c_hov = self.hover_hit == Some(c_idx);
-            canvas.fill_rounded_rect(cb_x, y + 4.0, cb_w, 24.0, 6.0, if c_hov { theme.hover_btn } else { theme.popover });
-            canvas.draw_text_center(text, "Connect", cb_x + cb_w * 0.5, y + 16.0, 10.5, theme.fg_main, None);
-            self.hits.push(MenuHit {
-                x: cb_x,
-                y: y + 4.0,
-                w: cb_w,
-                h: 24.0,
-                list_idx: None,
-                action: MenuHitAction::ConnectEthernet(self.network_state.ethernet_device.clone()),
-            });
-            y += 34.0;
-        }
-
-        // Inline Wi-Fi Password prompt
-        if let Some(ref target_ssid) = self.net_pw_ssid {
-            y += 6.0;
-            let box_h = 84.0f32;
-            canvas.fill_rounded_rect(pad_x, y, inner_w, box_h, 10.0, theme.dialog);
-            if self.shell_config.inner_border {
-                canvas.stroke_rounded_rect(pad_x, y, inner_w, box_h, 10.0, 1.0, theme.border_focus);
-            }
-            canvas.draw_text_left(
-                text,
-                &format!("Password for {target_ssid}"),
-                pad_x + 10.0,
-                y + 14.0,
-                11.0,
-                theme.fg_muted,
-                Some(inner_w - 20.0),
-            );
-            let inp_x = pad_x + 10.0;
-            let inp_y = y + 26.0;
-            let inp_w = inner_w - 20.0;
-            let inp_h = 26.0f32;
-            canvas.fill_rounded_rect(inp_x, inp_y, inp_w, inp_h, 6.0, theme.popover);
-            let masked: String = "•".repeat(self.net_pw_input.chars().count());
-            let show_pw = if self.net_pw_input.is_empty() {
-                "Enter password...".to_string()
-            } else {
-                masked.clone()
-            };
-            let pw_col = if self.net_pw_input.is_empty() { theme.fg_dim } else { theme.fg_main };
-            canvas.draw_text_left(text, &show_pw, inp_x + 8.0, inp_y + inp_h * 0.5, 12.0, pw_col, Some(inp_w - 16.0));
-            if self.caret_visible {
-                let prefix_w = if self.net_pw_input.is_empty() {
-                    0.0
-                } else {
-                    text.measure_width(&masked, 12.0).min(inp_w - 18.0)
-                };
-                canvas.fill_rect(inp_x + 8.0 + prefix_w + 1.0, inp_y + 5.0, 1.5, inp_h - 10.0, theme.fg_main);
-            }
-            let act_y = y + 56.0;
-            let btn_w = ((inp_w - 6.0) / 2.0).floor();
-            let c_idx = self.hits.len();
-            let c_hov = self.hover_hit == Some(c_idx);
-            canvas.fill_rounded_rect(inp_x, act_y, btn_w, 22.0, 6.0, if c_hov { theme.hover_btn } else { theme.active_bg });
-            canvas.draw_text_center(text, "Connect", inp_x + btn_w * 0.5, act_y + 11.0, 11.0, if c_hov { theme.fg_main } else { theme.fg_dark }, None);
-            self.hits.push(MenuHit {
-                x: inp_x,
-                y: act_y,
-                w: btn_w,
-                h: 22.0,
-                list_idx: None,
-                action: MenuHitAction::SubmitWifiPassword,
-            });
-            let can_x = inp_x + btn_w + 6.0;
-            let x_idx = self.hits.len();
-            let x_hov = self.hover_hit == Some(x_idx);
-            canvas.fill_rounded_rect(can_x, act_y, btn_w, 22.0, 6.0, if x_hov { theme.hover_btn } else { theme.popover });
-            canvas.draw_text_center(text, "Cancel", can_x + btn_w * 0.5, act_y + 11.0, 11.0, theme.fg_soft, None);
-            self.hits.push(MenuHit {
-                x: can_x,
-                y: act_y,
-                w: btn_w,
-                h: 22.0,
-                list_idx: None,
-                action: MenuHitAction::CancelWifiPassword,
-            });
-            y += box_h + 2.0;
-        }
-
-        // Busy / error banner
-        if banner_h > 0.0 {
-            let msg = if self.network_busy {
-                "Updating network..."
-            } else {
-                self.network_status_msg.as_deref().unwrap_or("")
-            };
-            let col = if !self.network_busy && self.network_status_msg.is_some() {
-                theme.alert_fg
-            } else {
-                theme.fg_muted
-            };
-            canvas.draw_text_left(text, msg, pad_x + 6.0, y + 12.0, 11.0, col, Some(inner_w - 12.0));
-            y += banner_h;
-        }
-
-        y += 6.0;
-        canvas.fill_rect(pad_x + 4.0, y, inner_w - 8.0, 1.0, theme.sep);
-        y += 6.0;
-        canvas.draw_text_left(text, "Wi-Fi Networks", pad_x + 6.0, y + 10.0, 11.0, theme.fg_muted, None);
-
-        let view_top = y + nets_hdr_h;
-        self.scroll_view_top = view_top;
-        self.scroll_view_h = view_h;
-        let item_w = inner_w - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
-
-        let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
-        if !self.network_state.wifi_enabled {
-            view.draw_text_left(text, "Wi-Fi is turned off", pad_x + 8.0, 16.0, 12.0, theme.fg_muted, None);
-        } else if self.network_state.networks.is_empty() {
-            let empty_lbl = if self.network_busy { "Scanning..." } else { "No networks found" };
-            view.draw_text_left(text, empty_lbl, pad_x + 8.0, 16.0, 12.0, theme.fg_muted, None);
-        } else {
-            for (i, net) in self.network_state.networks.iter().enumerate() {
-                let ry = (i as f32) * step - self.scroll_y;
-                if ry + row_h <= 0.0 || ry >= view_h {
-                    continue;
-                }
-                let hit_idx = self.hits.len();
-                let highlighted = net.active || self.selected_idx == i || self.hover_hit == Some(hit_idx);
-                if highlighted {
-                    view.fill_rounded_rect(pad_x, ry, item_w, row_h, 7.0, theme.dialog);
-                }
-                let wico = crate::bar::wifi_icon_for_signal(net.signal);
-                let ico_col = if net.active {
-                    theme.active_bg
-                } else if highlighted {
-                    theme.fg_main
-                } else {
-                    theme.fg_icon
-                };
-                draw_icon(&mut view, wico, pad_x + 16.0, ry + row_h * 0.5, ICON_SIZE_MENU, ico_col);
-                let right_tag_w = if net.active { 24.0 } else if net.saved { 56.0 } else { 18.0 }
-                    + if !net.security.is_empty() && net.security != "--" { 18.0 } else { 0.0 };
-                let t_col = if highlighted { theme.fg_main } else { theme.fg_soft };
-                view.draw_text_left(
-                    text,
-                    &net.ssid,
-                    pad_x + 34.0,
-                    ry + row_h * 0.5,
-                    12.5,
-                    t_col,
-                    Some((item_w - 42.0 - right_tag_w).max(40.0)),
-                );
-                let mut rx = pad_x + item_w - 8.0;
-                if net.active {
-                    view.draw_text_right(text, "●", rx, ry + row_h * 0.5, 9.0, theme.active_bg);
-                    rx -= 16.0;
-                } else if net.saved {
-                    view.draw_text_right(text, "Saved", rx, ry + row_h * 0.5, 10.0, theme.fg_muted);
-                    rx -= 40.0;
-                }
-                if !net.security.is_empty() && net.security != "--" {
-                    draw_icon(&mut view, UiIcon::Lock, rx - 6.0, ry + row_h * 0.5, ICON_SIZE_BADGE, theme.fg_muted);
-                }
-                let vy0 = (view_top + ry).max(view_top);
-                let vy1 = (view_top + ry + row_h).min(view_top + view_h);
+            if self.network_state.kind != NetworkKind::Offline {
+                let disc_w = 78.0f32;
+                let disc_h = 24.0f32;
+                let disc_x = in_x + in_w - disc_w;
+                let disc_y = cy + 2.0;
+                let d_idx = self.hits.len();
+                let d_hov = self.hover_hit == Some(d_idx);
+                canvas.fill_rounded_rect(disc_x, disc_y, disc_w, disc_h, 6.0, if d_hov { theme.hover_btn } else { theme.popover });
+                canvas.draw_text_center(text, "Disconnect", disc_x + disc_w * 0.5, disc_y + disc_h * 0.5, 10.5, theme.fg_soft, None);
                 self.hits.push(MenuHit {
-                    x: pad_x,
-                    y: vy0,
-                    w: item_w,
-                    h: (vy1 - vy0).max(0.0),
-                    list_idx: Some(i),
-                    action: MenuHitAction::ConnectWifi {
-                        ssid: net.ssid.clone(),
-                        secured: !net.security.is_empty() && net.security != "--",
-                        saved: net.saved,
-                    },
+                    x: disc_x,
+                    y: disc_y,
+                    w: disc_w,
+                    h: disc_h,
+                    list_idx: None,
+                    action: MenuHitAction::DisconnectNetwork(self.network_state.active_device.clone()),
+                });
+
+                let net_ico = match self.network_state.kind {
+                    NetworkKind::Ethernet => UiIcon::Ethernet,
+                    NetworkKind::Wifi => crate::bar::wifi_icon_for_signal(self.network_state.signal),
+                    NetworkKind::Offline => UiIcon::WifiOff,
+                };
+                draw_icon(&mut canvas, net_ico, in_x + 8.0, cy + 13.0, ICON_SIZE_MENU, theme.active_bg);
+                let title = if self.network_state.active_name.is_empty() {
+                    "Connected".to_string()
+                } else {
+                    self.network_state.active_name.clone()
+                };
+                canvas.draw_text_left(text, &title, in_x + 24.0, cy + 13.0, 12.5, theme.fg_main, Some(in_w - disc_w - 32.0));
+
+                let mut sub_parts = Vec::new();
+                if !self.network_state.active_device.is_empty() {
+                    sub_parts.push(self.network_state.active_device.clone());
+                }
+                if !self.network_state.ip_addr.is_empty() {
+                    sub_parts.push(self.network_state.ip_addr.clone());
+                }
+                let sub = if sub_parts.is_empty() {
+                    "Connected".to_string()
+                } else {
+                    sub_parts.join(" · ")
+                };
+                let vpn_reserve = if let Some(ref vpn) = self.network_state.vpn_name {
+                    let vpn_lbl = vpn.as_str();
+                    let vw = (text.measure_width(vpn_lbl, 10.0) + 22.0).min(115.0);
+                    let vx = in_x + in_w - vw;
+                    canvas.fill_rounded_rect(vx, cy + 25.0, vw, 18.0, 5.0, theme.popover);
+                    draw_icon(&mut canvas, UiIcon::Shield, vx + 9.0, cy + 34.0, ICON_SIZE_BADGE, theme.active_bg);
+                    canvas.draw_text_left(text, vpn_lbl, vx + 17.0, cy + 34.0, 10.0, theme.fg_soft, Some(vw - 21.0));
+                    vw + 8.0
+                } else {
+                    0.0
+                };
+                canvas.draw_text_left(text, &sub, in_x + 24.0, cy + 34.0, 10.5, theme.fg_muted, Some((in_w - 28.0 - vpn_reserve).max(40.0)));
+                cy += 52.0;
+            } else {
+                let off_txt = if self.network_state.wifi_enabled {
+                    "Not connected"
+                } else {
+                    "Not connected · Wi-Fi disabled"
+                };
+                canvas.draw_text_left(text, off_txt, in_x, cy + 11.0, 11.5, theme.fg_muted, None);
+                cy += 26.0;
+            }
+
+            if eth_h > 0.0 {
+                canvas.fill_rounded_rect(in_x, cy + 2.0, in_w, 32.0, 8.0, theme.popover);
+                draw_icon(&mut canvas, UiIcon::Ethernet, in_x + 12.0, cy + 18.0, ICON_SIZE_MENU, theme.fg_icon);
+                canvas.draw_text_left(
+                    text,
+                    &format!("Ethernet ({})", self.network_state.ethernet_device),
+                    in_x + 28.0,
+                    cy + 18.0,
+                    12.0,
+                    theme.fg_main,
+                    Some(in_w - 104.0),
+                );
+                let cb_w = 66.0f32;
+                let cb_x = in_x + in_w - cb_w - 4.0;
+                let c_idx = self.hits.len();
+                let c_hov = self.hover_hit == Some(c_idx);
+                canvas.fill_rounded_rect(cb_x, cy + 6.0, cb_w, 24.0, 6.0, if c_hov { theme.hover_btn } else { theme.dialog });
+                canvas.draw_text_center(text, "Connect", cb_x + cb_w * 0.5, cy + 18.0, 10.5, theme.fg_main, None);
+                self.hits.push(MenuHit {
+                    x: cb_x,
+                    y: cy + 6.0,
+                    w: cb_w,
+                    h: 24.0,
+                    list_idx: None,
+                    action: MenuHitAction::ConnectEthernet(self.network_state.ethernet_device.clone()),
                 });
             }
-        }
-        canvas.blit_canvas(0.0, view_top, &view);
-        self.draw_scrollbar(&mut canvas, w, view_top, view_h, nets_h, theme);
+            y += c1_h;
 
-        // Footer: Open nm-connection-editor
-        let foot_y = view_top + view_h + 6.0;
-        canvas.fill_rect(pad_x + 4.0, foot_y, inner_w - 8.0, 1.0, theme.sep);
-        let btn_y = foot_y + 7.0;
-        let btn_h = 28.0f32;
-        let f_idx = self.hits.len();
-        let f_hov = self.hover_hit == Some(f_idx);
-        canvas.fill_rounded_rect(pad_x, btn_y, inner_w, btn_h, 7.0, if f_hov { theme.hover_btn } else { theme.dialog });
-        canvas.draw_text_center(text, "Network Settings", pad_x + inner_w * 0.5, btn_y + btn_h * 0.5, 11.5, theme.fg_soft, None);
-        self.hits.push(MenuHit {
-            x: pad_x,
-            y: btn_y,
-            w: inner_w,
-            h: btn_h,
-            list_idx: None,
-            action: MenuHitAction::OpenNetworkSettings,
-        });
+            // Inline Wi-Fi Password prompt
+            if let Some(ref target_ssid) = self.net_pw_ssid {
+                y += 8.0;
+                let box_h = 84.0f32;
+                canvas.fill_rounded_rect(pad_x, y, inner_w, box_h, 10.0, theme.dialog);
+                if self.shell_config.inner_border {
+                    canvas.stroke_rounded_rect(pad_x, y, inner_w, box_h, 10.0, 1.0, theme.border_focus);
+                }
+                canvas.draw_text_left(
+                    text,
+                    &format!("Password for {target_ssid}"),
+                    in_x,
+                    y + 14.0,
+                    11.0,
+                    theme.fg_muted,
+                    Some(in_w),
+                );
+                let inp_y = y + 26.0;
+                let inp_h = 26.0f32;
+                canvas.fill_rounded_rect(in_x, inp_y, in_w, inp_h, 6.0, theme.popover);
+                let masked: String = "•".repeat(self.net_pw_input.chars().count());
+                let show_pw = if self.net_pw_input.is_empty() {
+                    "Enter password...".to_string()
+                } else {
+                    masked.clone()
+                };
+                let pw_col = if self.net_pw_input.is_empty() { theme.fg_dim } else { theme.fg_main };
+                canvas.draw_text_left(text, &show_pw, in_x + 8.0, inp_y + inp_h * 0.5, 12.0, pw_col, Some(in_w - 16.0));
+                if self.caret_visible {
+                    let prefix_w = if self.net_pw_input.is_empty() {
+                        0.0
+                    } else {
+                        text.measure_width(&masked, 12.0).min(in_w - 18.0)
+                    };
+                    canvas.fill_rect(in_x + 8.0 + prefix_w + 1.0, inp_y + 5.0, 1.5, inp_h - 10.0, theme.fg_main);
+                }
+                let act_y = y + 56.0;
+                let btn_w = ((in_w - 6.0) / 2.0).floor();
+                let c_idx = self.hits.len();
+                let c_hov = self.hover_hit == Some(c_idx);
+                canvas.fill_rounded_rect(in_x, act_y, btn_w, 22.0, 6.0, if c_hov { theme.hover_btn } else { theme.active_bg });
+                canvas.draw_text_center(text, "Connect", in_x + btn_w * 0.5, act_y + 11.0, 11.0, if c_hov { theme.fg_main } else { theme.fg_dark }, None);
+                self.hits.push(MenuHit {
+                    x: in_x,
+                    y: act_y,
+                    w: btn_w,
+                    h: 22.0,
+                    list_idx: None,
+                    action: MenuHitAction::SubmitWifiPassword,
+                });
+                let can_x = in_x + btn_w + 6.0;
+                let x_idx = self.hits.len();
+                let x_hov = self.hover_hit == Some(x_idx);
+                canvas.fill_rounded_rect(can_x, act_y, btn_w, 22.0, 6.0, if x_hov { theme.hover_btn } else { theme.popover });
+                canvas.draw_text_center(text, "Cancel", can_x + btn_w * 0.5, act_y + 11.0, 11.0, theme.fg_soft, None);
+                self.hits.push(MenuHit {
+                    x: can_x,
+                    y: act_y,
+                    w: btn_w,
+                    h: 22.0,
+                    list_idx: None,
+                    action: MenuHitAction::CancelWifiPassword,
+                });
+                y += box_h + 2.0;
+            }
+
+            if self.network_busy || self.network_status_msg.is_some() {
+                let msg = if self.network_busy {
+                    "Updating network..."
+                } else {
+                    self.network_status_msg.as_deref().unwrap_or("")
+                };
+                let col = if !self.network_busy && self.network_status_msg.is_some() {
+                    theme.alert_fg
+                } else {
+                    theme.fg_muted
+                };
+                canvas.draw_text_left(text, msg, in_x, y + 11.0, 11.0, col, Some(in_w));
+                y += 20.0;
+            }
+
+            y += gap;
+            let row_h = 32.0f32;
+            let row_gap = 2.0f32;
+            let step = row_h + row_gap;
+            let c2_h = 32.0 + view_h + 10.0;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, c2_h, "WI-FI NETWORKS", theme, card_bd);
+
+            let view_top = y + 32.0;
+            self.scroll_view_top = view_top;
+            self.scroll_view_h = view_h;
+            let item_w = in_w - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
+
+            let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
+            if !self.network_state.wifi_enabled {
+                view.draw_text_left(text, "Wi-Fi is turned off", in_x, 16.0, 12.0, theme.fg_muted, None);
+            } else if self.network_state.networks.is_empty() {
+                let empty_lbl = if self.network_busy { "Scanning..." } else { "No networks found" };
+                view.draw_text_left(text, empty_lbl, in_x, 16.0, 12.0, theme.fg_muted, None);
+            } else {
+                for (i, net) in self.network_state.networks.iter().enumerate() {
+                    let ry = (i as f32) * step - self.scroll_y;
+                    if ry + row_h <= 0.0 || ry >= view_h {
+                        continue;
+                    }
+                    let hit_idx = self.hits.len();
+                    let highlighted = net.active || self.selected_idx == i || self.hover_hit == Some(hit_idx);
+                    if highlighted {
+                        view.fill_rounded_rect(in_x, ry, item_w, row_h, 7.0, theme.popover);
+                    }
+                    let wico = crate::bar::wifi_icon_for_signal(net.signal);
+                    let ico_col = if net.active {
+                        theme.active_bg
+                    } else if highlighted {
+                        theme.fg_main
+                    } else {
+                        theme.fg_icon
+                    };
+                    draw_icon(&mut view, wico, in_x + 12.0, ry + row_h * 0.5, ICON_SIZE_MENU, ico_col);
+                    let right_tag_w = if net.active { 24.0 } else if net.saved { 56.0 } else { 18.0 }
+                        + if !net.security.is_empty() && net.security != "--" { 18.0 } else { 0.0 };
+                    let t_col = if highlighted { theme.fg_main } else { theme.fg_soft };
+                    view.draw_text_left(
+                        text,
+                        &net.ssid,
+                        in_x + 28.0,
+                        ry + row_h * 0.5,
+                        12.5,
+                        t_col,
+                        Some((item_w - 34.0 - right_tag_w).max(40.0)),
+                    );
+                    let mut rx = in_x + item_w - 8.0;
+                    if net.active {
+                        view.draw_text_right(text, "●", rx, ry + row_h * 0.5, 9.0, theme.active_bg);
+                        rx -= 16.0;
+                    } else if net.saved {
+                        view.draw_text_right(text, "Saved", rx, ry + row_h * 0.5, 10.0, theme.fg_muted);
+                        rx -= 40.0;
+                    }
+                    if !net.security.is_empty() && net.security != "--" {
+                        draw_icon(&mut view, UiIcon::Lock, rx - 6.0, ry + row_h * 0.5, ICON_SIZE_BADGE, theme.fg_muted);
+                    }
+                    let vy0 = (view_top + ry).max(view_top);
+                    let vy1 = (view_top + ry + row_h).min(view_top + view_h);
+                    self.hits.push(MenuHit {
+                        x: in_x,
+                        y: vy0,
+                        w: item_w,
+                        h: (vy1 - vy0).max(0.0),
+                        list_idx: Some(i),
+                        action: MenuHitAction::ConnectWifi {
+                            ssid: net.ssid.clone(),
+                            secured: !net.security.is_empty() && net.security != "--",
+                            saved: net.saved,
+                        },
+                    });
+                }
+            }
+            canvas.blit_canvas(0.0, view_top, &view);
+            self.draw_scrollbar(&mut canvas, w, view_top, view_h, list_total_h, theme);
+
+            let btn_y = y + c2_h + 8.0;
+            let btn_h = 28.0f32;
+            let f_idx = self.hits.len();
+            let f_hov = self.hover_hit == Some(f_idx);
+            canvas.fill_rounded_rect(pad_x, btn_y, inner_w, btn_h, 7.0, if f_hov { theme.hover_btn } else { theme.dialog });
+            if self.shell_config.inner_border {
+                canvas.stroke_rounded_rect(pad_x, btn_y, inner_w, btn_h, 7.0, 1.0, theme.border);
+            }
+            canvas.draw_text_center(text, "Network Settings", pad_x + inner_w * 0.5, btn_y + btn_h * 0.5, 11.5, theme.fg_soft, None);
+            self.hits.push(MenuHit {
+                x: pad_x,
+                y: btn_y,
+                w: inner_w,
+                h: btn_h,
+                list_idx: None,
+                action: MenuHitAction::OpenNetworkSettings,
+            });
+        } else {
+            // BLUETOOTH TAB
+            if self.bt_busy || self.bt_status_msg.is_some() {
+                let msg = if self.bt_busy {
+                    "Scanning / updating Bluetooth..."
+                } else {
+                    self.bt_status_msg.as_deref().unwrap_or("")
+                };
+                let col = if !self.bt_busy && self.bt_status_msg.is_some() {
+                    theme.alert_fg
+                } else {
+                    theme.fg_muted
+                };
+                canvas.draw_text_left(text, msg, in_x, y + 9.0, 11.0, col, Some(in_w));
+                y += 20.0;
+            }
+
+            let row_h = 38.0f32;
+            let row_gap = 4.0f32;
+            let step = row_h + row_gap;
+            let card_h = 32.0 + view_h + 10.0;
+            Self::draw_section_card(&mut canvas, text, pad_x, y, inner_w, card_h, "BLUETOOTH DEVICES", theme, card_bd);
+
+            let view_top = y + 32.0;
+            self.scroll_view_top = view_top;
+            self.scroll_view_h = view_h;
+            let item_w = in_w - if self.max_scroll > 0.0 { 8.0 } else { 0.0 };
+
+            let mut view = Canvas::new(w as u32, view_h.ceil() as u32, scale)?;
+            if !self.bt_state.available {
+                view.draw_text_left(text, "No Bluetooth adapter detected", in_x, 18.0, 12.0, theme.fg_muted, None);
+            } else if !self.bt_state.powered {
+                view.draw_text_left(text, "Bluetooth is turned off", in_x, 18.0, 12.0, theme.fg_muted, None);
+            } else if self.bt_state.devices.is_empty() {
+                let empty_lbl = if self.bt_busy { "Scanning..." } else { "No devices · Click Scan below" };
+                view.draw_text_left(text, empty_lbl, in_x, 18.0, 12.0, theme.fg_muted, None);
+            } else {
+                for (i, dev) in self.bt_state.devices.iter().enumerate() {
+                    let ry = (i as f32) * step - self.scroll_y;
+                    if ry + row_h <= 0.0 || ry >= view_h {
+                        continue;
+                    }
+                    let vy0 = (view_top + ry).max(view_top);
+                    let vy1 = (view_top + ry + row_h).min(view_top + view_h);
+                    let clip_h = (vy1 - vy0).max(0.0);
+
+                    let hit_idx = self.hits.len();
+                    let row_hov = self.hover_hit == Some(hit_idx);
+                    let highlighted = dev.connected || self.selected_idx == i || row_hov;
+                    let row_bg = if dev.connected || row_hov || self.selected_idx == i {
+                        theme.popover
+                    } else {
+                        Rgba::new(theme.popover.r, theme.popover.g, theme.popover.b, 145)
+                    };
+                    view.fill_rounded_rect(in_x, ry, item_w, row_h, 8.0, row_bg);
+                    let ico_col = if dev.connected { theme.active_bg } else { theme.fg_icon };
+                    draw_icon(&mut view, UiIcon::Bluetooth, in_x + 12.0, ry + row_h * 0.5, ICON_SIZE_MENU, ico_col);
+
+                    let rm_w = if dev.paired && !dev.connected { 22.0 } else { 0.0 };
+                    let pill_w = 68.0f32;
+                    let pill_gap = if rm_w > 0.0 { 4.0 } else { 0.0 };
+                    let main_w = (item_w - pill_w - rm_w - pill_gap - 8.0).max(120.0);
+
+                    let t_col = if highlighted { theme.fg_main } else { theme.fg_soft };
+                    view.draw_text_left(
+                        text,
+                        &dev.name,
+                        in_x + 28.0,
+                        ry + 12.5,
+                        12.0,
+                        t_col,
+                        Some((main_w - 34.0).max(40.0)),
+                    );
+
+                    let mut sub_parts = Vec::new();
+                    if dev.connected {
+                        sub_parts.push("Connected".to_string());
+                    } else if dev.paired {
+                        sub_parts.push("Paired".to_string());
+                    } else {
+                        sub_parts.push("Available".to_string());
+                    }
+                    if let Some(bat) = dev.battery_pct {
+                        sub_parts.push(format!("{bat}%"));
+                    }
+                    let sub = sub_parts.join(" · ");
+                    let sub_col = if dev.connected { theme.active_bg } else { theme.fg_muted };
+                    view.draw_text_left(text, &sub, in_x + 28.0, ry + 27.5, 10.0, sub_col, Some((main_w - 34.0).max(40.0)));
+
+                    // Main connect/disconnect action pill
+                    let px = in_x + item_w - rm_w - pill_gap - pill_w - 4.0;
+                    let py = ry + 7.0;
+                    let p_bg = if dev.connected {
+                        theme.dialog
+                    } else if row_hov {
+                        theme.active_bg
+                    } else {
+                        theme.dialog
+                    };
+                    let p_fg = if !dev.connected && row_hov {
+                        theme.fg_dark
+                    } else {
+                        theme.fg_soft
+                    };
+                    view.fill_rounded_rect(px, py, pill_w, 24.0, 6.0, p_bg);
+                    let act_lbl = if dev.connected { "Disconnect" } else { "Connect" };
+                    view.draw_text_center(text, act_lbl, px + pill_w * 0.5, py + 12.0, 10.0, p_fg, None);
+                    self.hits.push(MenuHit {
+                        x: in_x,
+                        y: vy0,
+                        w: item_w - rm_w - pill_gap,
+                        h: clip_h,
+                        list_idx: Some(i),
+                        action: if dev.connected {
+                            MenuHitAction::DisconnectBluetooth(dev.mac.clone())
+                        } else {
+                            MenuHitAction::ConnectBluetooth(dev.mac.clone(), dev.paired)
+                        },
+                    });
+
+                    if dev.paired && !dev.connected {
+                        let rx = in_x + item_w - rm_w - 2.0;
+                        let r_hit = self.hits.len();
+                        let r_hov = self.hover_hit == Some(r_hit);
+                        view.fill_rounded_rect(rx, py, rm_w, 24.0, 6.0, if r_hov { theme.alert_bg } else { theme.dialog });
+                        view.draw_text_center(text, "×", rx + rm_w * 0.5, py + 12.0, 12.0, if r_hov { theme.alert_fg } else { theme.fg_muted }, None);
+                        self.hits.push(MenuHit {
+                            x: rx,
+                            y: vy0,
+                            w: rm_w,
+                            h: clip_h,
+                            list_idx: None,
+                            action: MenuHitAction::RemoveBluetooth(dev.mac.clone()),
+                        });
+                    }
+                }
+            }
+            canvas.blit_canvas(0.0, view_top, &view);
+            self.draw_scrollbar(&mut canvas, w, view_top, view_h, list_total_h, theme);
+
+            let btn_y = y + card_h + 8.0;
+            let btn_h = 28.0f32;
+            let scan_w = ((inner_w - 8.0) * 0.48).floor();
+            let mgr_w = inner_w - 8.0 - scan_w;
+            let s_idx = self.hits.len();
+            let s_hov = self.hover_hit == Some(s_idx);
+            canvas.fill_rounded_rect(pad_x, btn_y, scan_w, btn_h, 7.0, if s_hov { theme.hover_btn } else { theme.popover });
+            if self.shell_config.inner_border {
+                canvas.stroke_rounded_rect(pad_x, btn_y, scan_w, btn_h, 7.0, 1.0, theme.border);
+            }
+            let scan_lbl = if self.bt_busy { "Scanning..." } else { "Scan for Devices" };
+            canvas.draw_text_center(text, scan_lbl, pad_x + scan_w * 0.5, btn_y + btn_h * 0.5, 11.0, theme.fg_main, None);
+            self.hits.push(MenuHit {
+                x: pad_x,
+                y: btn_y,
+                w: scan_w,
+                h: btn_h,
+                list_idx: None,
+                action: MenuHitAction::ScanBluetooth,
+            });
+
+            let mx = pad_x + scan_w + 8.0;
+            let m_idx = self.hits.len();
+            let m_hov = self.hover_hit == Some(m_idx);
+            canvas.fill_rounded_rect(mx, btn_y, mgr_w, btn_h, 7.0, if m_hov { theme.hover_btn } else { theme.dialog });
+            if self.shell_config.inner_border {
+                canvas.stroke_rounded_rect(mx, btn_y, mgr_w, btn_h, 7.0, 1.0, theme.border);
+            }
+            canvas.draw_text_center(text, "Bluetooth Manager", mx + mgr_w * 0.5, btn_y + btn_h * 0.5, 11.0, theme.fg_soft, None);
+            self.hits.push(MenuHit {
+                x: mx,
+                y: btn_y,
+                w: mgr_w,
+                h: btn_h,
+                list_idx: None,
+                action: MenuHitAction::OpenBluetoothSettings,
+            });
+        }
         Some(canvas)
     }
 
@@ -5043,6 +5562,59 @@ impl MenuState {
         Some(canvas)
     }
 
+    fn draw_menu_header(
+        canvas: &mut Canvas,
+        text: &mut TextEngine,
+        pad_x: f32,
+        pad_y: f32,
+        hdr_h: f32,
+        ico: UiIcon,
+        title: &str,
+        theme: &Theme,
+    ) {
+        draw_icon(
+            canvas,
+            ico,
+            pad_x + 14.0,
+            pad_y + hdr_h * 0.5,
+            ICON_SIZE_MENU,
+            theme.fg_main,
+        );
+        canvas.draw_text_left(
+            text,
+            title,
+            pad_x + 30.0,
+            pad_y + hdr_h * 0.5,
+            13.0,
+            theme.fg_main,
+            None,
+        );
+    }
+
+    fn draw_header_badge(
+        canvas: &mut Canvas,
+        text: &mut TextEngine,
+        right_x: f32,
+        pad_y: f32,
+        _hdr_h: f32,
+        label: &str,
+        theme: &Theme,
+    ) -> f32 {
+        let bw = text.measure_width(label, 11.0) + 16.0;
+        let bx = right_x - bw;
+        canvas.fill_rounded_rect(bx, pad_y + 2.0, bw, 24.0, 7.0, theme.popover);
+        canvas.draw_text_center(
+            text,
+            label,
+            bx + bw * 0.5,
+            pad_y + 14.0,
+            11.0,
+            theme.fg_main,
+            None,
+        );
+        bx
+    }
+
     fn draw_section_card(
         canvas: &mut Canvas,
         text: &mut TextEngine,
@@ -5300,7 +5872,7 @@ impl MenuState {
         } else if self.wp_tab == WallpaperTab::Layout {
             724
         } else if self.wp_tab == WallpaperTab::Widgets {
-            714
+            675
         } else if has_svg_tint {
             610
         } else {
@@ -5559,13 +6131,12 @@ impl MenuState {
         match self.wp_tab {
             WallpaperTab::Wallpapers => {
                 let folder_y = body_y;
+                let anim_w = 96.0f32;
+                let anim_gap = 6.0f32;
                 let reset_w = 26.0f32;
                 let reset_gap = 6.0f32;
-                let btn_w = if self.wp_dir_custom {
-                    inner_w - reset_w - reset_gap
-                } else {
-                    inner_w
-                };
+                let right_reserved = anim_w + anim_gap + if self.wp_dir_custom { reset_w + reset_gap } else { 0.0 };
+                let btn_w = (inner_w - right_reserved).max(160.0);
                 let f_hit_idx = self.hits.len();
                 let f_hov = self.hover_hit == Some(f_hit_idx);
                 canvas.fill_rounded_rect(
@@ -5665,6 +6236,48 @@ impl MenuState {
                         action: MenuHitAction::ResetWallpaperDir,
                     });
                 }
+
+                let anim_x = pad_x + inner_w - anim_w;
+                let anim_hidx = self.hits.len();
+                let anim_hov = self.hover_hit == Some(anim_hidx);
+                let anim_on = self.shell_config.wallpaper_anim_enabled;
+                let anim_bg = if anim_on {
+                    theme.active_bg
+                } else if anim_hov {
+                    theme.hover_btn
+                } else {
+                    theme.popover
+                };
+                let anim_fg = if anim_on { theme.fg_dark } else { theme.fg_soft };
+                canvas.fill_rounded_rect(anim_x, folder_y, anim_w, folder_h, 8.0, anim_bg);
+                if !anim_on && self.shell_config.inner_border {
+                    canvas.stroke_rounded_rect(
+                        anim_x,
+                        folder_y,
+                        anim_w,
+                        folder_h,
+                        8.0,
+                        1.0,
+                        if anim_hov { theme.scrollbar_hover } else { theme.border },
+                    );
+                }
+                canvas.draw_text_center(
+                    text,
+                    "✦ Live Anim",
+                    anim_x + anim_w * 0.5,
+                    folder_y + folder_h * 0.5,
+                    11.5,
+                    anim_fg,
+                    None,
+                );
+                self.hits.push(MenuHit {
+                    x: anim_x,
+                    y: folder_y,
+                    w: anim_w,
+                    h: folder_h,
+                    list_idx: None,
+                    action: MenuHitAction::ToggleWallpaperAnim,
+                });
 
                 if has_svg_tint {
                     canvas.fill_rounded_rect(pad_x, tint_y, inner_w, tint_h, 8.0, theme.dialog);
@@ -5831,6 +6444,12 @@ impl MenuState {
                         let py = ry + 6.0;
                         view.fill_rounded_rect(px, py, 16.0, 16.0, 8.0, theme.bg);
                         view.draw_text_center(text, "●", px + 8.0, py + 8.0, 8.5, theme.fg_main, None);
+                    }
+                    if crate::wp_anim::AnimScene::from_wallpaper_path(&item.path).is_some() {
+                        let lx = x + 6.0;
+                        let ly = ry + 6.0;
+                        view.fill_rounded_rect(lx, ly, 32.0, 15.0, 6.0, Rgba::new(10, 14, 22, 165));
+                        view.draw_text_center(text, "LIVE", lx + 16.0, ly + 7.5, 8.5, theme.active_bg, None);
                     }
 
                     view.draw_text_left(
@@ -7034,8 +7653,7 @@ impl MenuState {
 
                 let pv_y = c3_y + 88.0;
                 let pv_h = (c3_h - 100.0).max(34.0);
-                let anim_w = 94.0f32;
-                let pv_w = in_w - anim_w - 8.0;
+                let pv_w = in_w;
                 let pv_r = ((br_px as f32) * 0.72).min(pv_h * 0.5);
                 canvas.fill_rounded_rect(in_x, pv_y, pv_w, pv_h, pv_r, theme.popover);
                 if self.shell_config.inner_border {
@@ -7061,29 +7679,6 @@ impl MenuState {
                     11.0,
                     theme.fg_muted,
                 );
-
-                let anim_x = in_x + pv_w + 6.0;
-                let anim_hidx = self.hits.len();
-                let anim_hov = self.hover_hit == Some(anim_hidx);
-                let anim_on = self.shell_config.wallpaper_anim_enabled;
-                let anim_bg = if anim_on {
-                    theme.active_bg
-                } else if anim_hov {
-                    theme.hover_btn
-                } else {
-                    theme.popover
-                };
-                let anim_fg = if anim_on { theme.fg_dark } else { theme.fg_soft };
-                canvas.fill_rounded_rect(anim_x, pv_y, anim_w, pv_h, pv_r.max(4.0).min(pv_h * 0.5), anim_bg);
-                canvas.draw_text_center(text, "Live Anim", anim_x + anim_w * 0.5, pv_y + pv_h * 0.5, 11.0, anim_fg, None);
-                self.hits.push(MenuHit {
-                    x: anim_x,
-                    y: pv_y,
-                    w: anim_w,
-                    h: pv_h,
-                    list_idx: None,
-                    action: MenuHitAction::ToggleWallpaperAnim,
-                });
             }
             WallpaperTab::Widgets => {
                 let in_x = pad_x + 14.0;
@@ -7095,16 +7690,16 @@ impl MenuState {
                 let chip_h = 24.0f32;
 
                 let bw = &self.shell_config.bar_widgets;
-                let fan_badge = if !self.hw_caps.has_fan() {
-                    Some("Unavailable")
-                } else if !self.hw_caps.has_fan_control {
+                let perf_badge = if !self.hw_caps.has_fan_control && !self.hw_caps.has_power_profiles {
+                    Some("Stats")
+                } else if !self.hw_caps.has_fan_control && self.hw_caps.has_fan() {
                     Some("Read-only")
                 } else {
                     None
                 };
-                let sys_rows: [(UiIcon, &str, bool, Option<bool>, &'static str, Option<&str>); 7] = [
+                let sys_rows: [(UiIcon, &str, bool, Option<bool>, &'static str, Option<&str>); 6] = [
                     (UiIcon::Volume, "Audio", bw.show_audio, Some(bw.label_audio), "audio", None),
-                    (UiIcon::WifiHigh, "Network", bw.show_network, Some(bw.label_network), "network", None),
+                    (UiIcon::WifiHigh, "Connections (Wi-Fi & BT)", bw.show_network, Some(bw.label_network), "network", None),
                     (
                         UiIcon::BrightnessMid,
                         "Brightness",
@@ -7114,14 +7709,13 @@ impl MenuState {
                         (!self.hw_caps.has_brightness).then_some("Unavailable"),
                     ),
                     (
-                        UiIcon::Balanced,
-                        "Power Mode",
-                        bw.show_powerprofile,
-                        Some(bw.label_powerprofile),
-                        "powerprofile",
-                        (!self.hw_caps.has_power_profiles).then_some("Unavailable"),
+                        UiIcon::Fan,
+                        "Performance & Fan",
+                        bw.show_fan || bw.show_powerprofile,
+                        Some(bw.label_fan || bw.label_powerprofile),
+                        "fan",
+                        perf_badge,
                     ),
-                    (UiIcon::Fan, "Fan Control", bw.show_fan, Some(bw.label_fan), "fan", fan_badge),
                     (
                         UiIcon::Btrfs,
                         "Btrfs Snapshots",
@@ -7140,7 +7734,7 @@ impl MenuState {
                 ];
 
                 let c1_y = body_y;
-                let c1_h = 314.0f32;
+                let c1_h = 275.0f32;
                 Self::draw_section_card(&mut canvas, text, pad_x, c1_y, inner_w, c1_h, "SYSTEM & HARDWARE", theme, card_bd);
 
                 let c2_y = c1_y + c1_h + 12.0;
@@ -8720,6 +9314,97 @@ impl MenuState {
                 spawn_detached("nm-connection-editor", &[]);
                 MenuEventResult::Close
             }
+            MenuHitAction::SetConnectionsTab(tab) => {
+                if self.conn_tab != tab {
+                    self.conn_tab = tab;
+                    self.scroll_y = 0.0;
+                    self.selected_idx = 0;
+                }
+                if tab == ConnectionsTab::Bluetooth && !self.bt_busy {
+                    self.bt_busy = true;
+                    let tx = bg_tx.clone();
+                    thread::spawn(move || {
+                        let bt = crate::system::read_bluetooth_state();
+                        let _ = tx.send(BgMessage::BluetoothStateLoaded(bt));
+                    });
+                }
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::ToggleBluetoothPower => {
+                if self.bt_busy {
+                    return MenuEventResult::None;
+                }
+                let next = !self.bt_state.powered;
+                self.bt_busy = true;
+                self.bt_status_msg = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = crate::system::set_bluetooth_powered(next);
+                    let bt = crate::system::read_bluetooth_state();
+                    let _ = tx.send(BgMessage::BluetoothActionDone(res, bt));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::ScanBluetooth => {
+                if self.bt_busy {
+                    return MenuEventResult::None;
+                }
+                self.bt_busy = true;
+                self.bt_status_msg = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = crate::system::scan_bluetooth_brief();
+                    let bt = crate::system::read_bluetooth_state();
+                    let _ = tx.send(BgMessage::BluetoothActionDone(res, bt));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::ConnectBluetooth(mac, paired) => {
+                if self.bt_busy {
+                    return MenuEventResult::None;
+                }
+                self.bt_busy = true;
+                self.bt_status_msg = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = crate::system::connect_bluetooth_device(&mac, paired);
+                    let bt = crate::system::read_bluetooth_state();
+                    let _ = tx.send(BgMessage::BluetoothActionDone(res, bt));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::DisconnectBluetooth(mac) => {
+                if self.bt_busy {
+                    return MenuEventResult::None;
+                }
+                self.bt_busy = true;
+                self.bt_status_msg = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = crate::system::disconnect_bluetooth_device(&mac);
+                    let bt = crate::system::read_bluetooth_state();
+                    let _ = tx.send(BgMessage::BluetoothActionDone(res, bt));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::RemoveBluetooth(mac) => {
+                if self.bt_busy {
+                    return MenuEventResult::None;
+                }
+                self.bt_busy = true;
+                self.bt_status_msg = None;
+                let tx = bg_tx.clone();
+                thread::spawn(move || {
+                    let res = crate::system::remove_bluetooth_device(&mac);
+                    let bt = crate::system::read_bluetooth_state();
+                    let _ = tx.send(BgMessage::BluetoothActionDone(res, bt));
+                });
+                MenuEventResult::Redraw
+            }
+            MenuHitAction::OpenBluetoothSettings => {
+                spawn_detached("blueman-manager", &[]);
+                MenuEventResult::Close
+            }
             MenuHitAction::ToggleWidgetVisible(key) => {
                 let bw = &mut self.shell_config.bar_widgets;
                 match key {
@@ -8727,8 +9412,11 @@ impl MenuState {
                     "audio" => bw.show_audio = !bw.show_audio,
                     "network" => bw.show_network = !bw.show_network,
                     "brightness" => bw.show_brightness = !bw.show_brightness,
-                    "powerprofile" => bw.show_powerprofile = !bw.show_powerprofile,
-                    "fan" => bw.show_fan = !bw.show_fan,
+                    "powerprofile" | "fan" => {
+                        let next = !(bw.show_fan || bw.show_powerprofile);
+                        bw.show_fan = next;
+                        bw.show_powerprofile = next;
+                    }
                     "btrfs" => bw.show_btrfs = !bw.show_btrfs,
                     "updates" => bw.show_updates = !bw.show_updates,
                     "capture" => bw.show_capture = !bw.show_capture,
@@ -8759,16 +9447,13 @@ impl MenuState {
                             bw.show_brightness = true;
                         }
                     }
-                    "powerprofile" => {
-                        bw.label_powerprofile = !bw.label_powerprofile;
-                        if bw.label_powerprofile {
-                            bw.show_powerprofile = true;
-                        }
-                    }
-                    "fan" => {
-                        bw.label_fan = !bw.label_fan;
-                        if bw.label_fan {
+                    "powerprofile" | "fan" => {
+                        let next = !(bw.label_fan || bw.label_powerprofile);
+                        bw.label_fan = next;
+                        bw.label_powerprofile = next;
+                        if next {
                             bw.show_fan = true;
+                            bw.show_powerprofile = true;
                         }
                     }
                     "btrfs" => {

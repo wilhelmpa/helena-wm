@@ -11,6 +11,7 @@ pub enum AnimScene {
     FireplaceCabin,
     CozyRain,
     StarryNight,
+    AuroraMist,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub enum AnimRegionKind {
     CabinSideWindow,
     FullCozyRain,
     FullStarryNight,
+    FullAuroraMist,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,24 +39,26 @@ impl AnimRegionSpec {
         &self,
         mon_log_w: u32,
         mon_log_h: u32,
-        mon_scale: u32,
+        _mon_scale: u32,
     ) -> (i32, i32, u32, u32, u32, u32, u32) {
-        let s = mon_scale.max(1);
         if matches!(
             self.kind,
-            AnimRegionKind::FullCozyRain | AnimRegionKind::FullStarryNight
+            AnimRegionKind::FullCozyRain
+                | AnimRegionKind::FullStarryNight
+                | AnimRegionKind::FullAuroraMist
         ) {
             let lw = mon_log_w.max(1);
             let lh = mon_log_h.max(1);
-            return (0, 0, lw, lh, lw * s, lh * s, s);
+            // 0.625x logical resolution (~1200x800 on 4K@2x) scaled smoothly via wp_viewport on GPU
+            let bw = ((lw * 5 + 4) / 8).max(2);
+            let bh = ((lh * 5 + 4) / 8).max(2);
+            return (0, 0, lw, lh, bw, bh, 1);
         }
         let left = (self.nx * mon_log_w as f32).floor() as i32;
         let top = (self.ny * mon_log_h as f32).floor() as i32;
         let log_w = (self.nw * mon_log_w as f32).ceil().max(2.0) as u32;
         let log_h = (self.nh * mon_log_h as f32).ceil().max(2.0) as u32;
-        let buf_w = (log_w * s).max(2);
-        let buf_h = (log_h * s).max(2);
-        (left, top, log_w, log_h, buf_w, buf_h, s)
+        (left, top, log_w, log_h, log_w, log_h, 1)
     }
 }
 
@@ -105,6 +109,14 @@ const FULL_STAR_REGIONS: [AnimRegionSpec; 1] = [AnimRegionSpec {
     nh: 1.0,
 }];
 
+const FULL_AURORA_REGIONS: [AnimRegionSpec; 1] = [AnimRegionSpec {
+    kind: AnimRegionKind::FullAuroraMist,
+    nx: 0.0,
+    ny: 0.0,
+    nw: 1.0,
+    nh: 1.0,
+}];
+
 impl AnimScene {
     pub fn from_wallpaper_path(path: &str) -> Option<Self> {
         let lower = path.to_ascii_lowercase();
@@ -130,8 +142,24 @@ impl AnimScene {
             || lower.contains("lofi-bakery-dawn")
             || lower.contains("lofi-liminal-forest")
             || lower.contains("lofi-bedroom")
+            || lower.contains("nordic-eclipse")
         {
             Some(Self::StarryNight)
+        } else if lower.contains("aurora")
+            || lower.contains("fjord")
+            || lower.contains("nordic")
+            || lower.contains("botanical")
+            || lower.contains("zen")
+            || lower.contains("glass")
+            || lower.contains("grain")
+            || lower.contains("obsidian")
+            || lower.contains("monolith")
+            || lower.contains("smoked")
+            || lower.contains("arch-concrete")
+            || lower.contains("alpine-pines")
+            || lower.contains("iceland")
+        {
+            Some(Self::AuroraMist)
         } else {
             None
         }
@@ -142,6 +170,7 @@ impl AnimScene {
             Self::FireplaceCabin => &CABIN_REGIONS,
             Self::CozyRain => &FULL_RAIN_REGIONS,
             Self::StarryNight => &FULL_STAR_REGIONS,
+            Self::AuroraMist => &FULL_AURORA_REGIONS,
         }
     }
 }
@@ -530,28 +559,157 @@ fn draw_rain_streaks(
     }
 }
 
-fn draw_twinkling_stars(
+fn draw_twinkling_stars_ex(
     pixmap: &mut Pixmap,
     w: f32,
     h: f32,
     t: f32,
-    stars: &[(f32, f32, f32)],
+    stars: &[(f32, f32, f32, (u8, u8, u8))],
     rad_px: f32,
+    sparkle_bright: bool,
     clip: Option<&Mask>,
 ) {
-    for (idx, &(nx, ny, phase0)) in stars.iter().enumerate() {
-        let tw = (t * (1.2 + (idx % 3) as f32 * 0.55) + phase0).sin() * 0.5 + 0.5;
-        let a = (24.0 + tw * 100.0).round() as u8;
-        let r = rad_px * (0.75 + tw * 0.55);
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let mut stroke = Stroke::default();
+    stroke.line_cap = LineCap::Round;
+    for (idx, &(nx, ny, phase0, (sr, sg, sb))) in stars.iter().enumerate() {
+        let tw = (t * (1.15 + (idx % 4) as f32 * 0.42) + phase0).sin() * 0.5 + 0.5;
+        let a = (28.0 + tw * 135.0).round().min(255.0) as u8;
+        let r = rad_px * (0.72 + tw * 0.65);
+        let cx = nx * w;
+        let cy = ny * h;
         fill_radial_glow(
             pixmap,
-            nx * w,
-            ny * h,
-            r * 2.8,
-            &[(0.0, (226, 238, 255, a)), (1.0, (226, 238, 255, 0))],
+            cx,
+            cy,
+            r * 3.0,
+            &[
+                (0.0, (255, 255, 255, a)),
+                (0.32, (sr, sg, sb, ((a as f32) * 0.72).round() as u8)),
+                (1.0, (sr, sg, sb, 0)),
+            ],
             clip,
         );
+        if sparkle_bright && (idx % 3 == 0) && tw > 0.45 {
+            let sp_a = (((tw - 0.45) / 0.55) * 145.0).round().clamp(0.0, 255.0) as u8;
+            let arm = r * (2.6 + tw * 1.4);
+            paint.set_color_rgba8(sr, sg, sb, sp_a);
+            stroke.width = (rad_px * 0.55).max(0.8);
+            let mut pb = PathBuilder::new();
+            pb.move_to(cx - arm, cy);
+            pb.line_to(cx + arm, cy);
+            pb.move_to(cx, cy - arm);
+            pb.line_to(cx, cy + arm);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), clip);
+            }
+        }
     }
+}
+
+fn draw_window_droplets(
+    pixmap: &mut Pixmap,
+    w: f32,
+    h: f32,
+    t: f32,
+    count: usize,
+    seed_off: usize,
+    sf: f32,
+    clip: Option<&Mask>,
+) {
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let mut stroke = Stroke::default();
+    stroke.line_cap = LineCap::Round;
+    stroke.width = (1.15 * sf).max(1.0);
+    for i in 0..count {
+        let fi = (i + seed_off) as f32;
+        let base_x = ((fi * 0.618_034 + (fi * 17.3).sin() * 0.5).fract().abs()) * 0.94 + 0.03;
+        let speed = 0.038 + (i % 4) as f32 * 0.015;
+        let phase = ((fi * 0.413).fract() + t * speed) % 1.0;
+        let wobble = (phase * 22.0 + fi).sin() * 0.0028 * w;
+        let x = base_x * w + wobble;
+        let y = phase * (h + 24.0 * sf) - 12.0 * sf;
+        let trail_len = (16.0 + (i % 3) as f32 * 10.0) * sf;
+        let env = (phase * std::f32::consts::PI).sin().clamp(0.0, 1.0);
+        let ta = (env * 56.0).round() as u8;
+        if ta > 2 {
+            paint.set_color_rgba8(186, 214, 244, ta);
+            let mut pb = PathBuilder::new();
+            pb.move_to(x - wobble * 0.4, y - trail_len);
+            pb.line_to(x, y);
+            if let Some(path) = pb.finish() {
+                pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), clip);
+            }
+            let ba = (env * 165.0).round() as u8;
+            fill_radial_glow(
+                pixmap,
+                x,
+                y,
+                (2.8 + (i % 2) as f32 * 0.8) * sf,
+                &[
+                    (0.0, (236, 246, 255, ba)),
+                    (0.55, (186, 214, 246, (ba / 2))),
+                    (1.0, (186, 214, 246, 0)),
+                ],
+                clip,
+            );
+        }
+    }
+}
+
+fn draw_aurora_ribbon(
+    pixmap: &mut Pixmap,
+    w: f32,
+    h: f32,
+    t: f32,
+    y_norm: f32,
+    amp_norm: f32,
+    freq: f32,
+    speed: f32,
+    phase: f32,
+    width_px: f32,
+    core_col: (u8, u8, u8, u8),
+    halo_col: (u8, u8, u8, u8),
+) {
+    let segs = 28usize;
+    let mut pb = PathBuilder::new();
+    for i in 0..=segs {
+        let u = i as f32 / segs as f32;
+        let x = -0.04 * w + u * 1.08 * w;
+        let wave = (u * freq * TAU + t * speed + phase).sin() * amp_norm * h
+            + (u * (freq * 1.8) * TAU - t * (speed * 0.72) + phase * 1.6).cos() * (amp_norm * 0.48 * h);
+        let y = y_norm * h + wave;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    let Some(path) = pb.finish() else {
+        return;
+    };
+    let mut paint = Paint::default();
+    paint.anti_alias = true;
+    let mut stroke = Stroke::default();
+    stroke.line_cap = LineCap::Round;
+    stroke.line_join = tiny_skia::LineJoin::Round;
+
+    // Outer atmospheric halo
+    paint.set_color_rgba8(halo_col.0, halo_col.1, halo_col.2, halo_col.3);
+    stroke.width = width_px * 2.2;
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+
+    // Mid glow band
+    paint.set_color_rgba8(core_col.0, core_col.1, core_col.2, (core_col.3 as f32 * 0.65).round() as u8);
+    stroke.width = width_px;
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+
+    // Soft bright silk core
+    paint.set_color_rgba8(core_col.0, core_col.1, core_col.2, core_col.3);
+    stroke.width = width_px * 0.36;
+    pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
 }
 
 fn ensure_cabin_patches(wp_path: &str) -> bool {
@@ -690,19 +848,23 @@ fn render_cabin_fire(pixmap: &mut Pixmap, wp_path: &str, t: f32) {
             }
         }
 
-        for e in 0..16 {
+        for e in 0..24 {
             let ef = e as f32;
-            let life = (t * (0.45 + (e % 5) as f32 * 0.10) + ef * 0.17) % 1.0;
-            let ex = (0.18 + ((ef * 0.618).fract()) * 0.58 + (life * TAU + ef).sin() * 0.08) * w;
-            let ey = (0.79 - life * 0.70) * h;
-            let alpha = ((1.0 - life).powf(0.70) * 165.0).round() as u8;
-            let r = (w * (0.012 - life * 0.004)).max(1.2);
+            let life = (t * (0.42 + (e % 6) as f32 * 0.09) + ef * 0.13) % 1.0;
+            let ex = (0.16 + ((ef * 0.618).fract()) * 0.62 + (life * TAU + ef).sin() * 0.09) * w;
+            let ey = (0.81 - life * 0.74) * h;
+            let alpha = ((1.0 - life).powf(0.65) * 190.0).round().clamp(0.0, 255.0) as u8;
+            let r = (w * (0.013 - life * 0.005)).max(1.1);
             fill_radial_glow(
                 pixmap,
                 ex,
                 ey,
-                r * 2.4,
-                &[(0.0, (255, 224, 128, alpha)), (1.0, (255, 130, 30, 0))],
+                r * 2.8,
+                &[
+                    (0.0, (255, 240, 170, alpha)),
+                    (0.45, (255, 148, 36, (alpha as f32 * 0.65).round() as u8)),
+                    (1.0, (255, 90, 12, 0)),
+                ],
                 Some(fire_clip),
             );
         }
@@ -849,22 +1011,25 @@ fn render_cabin_back_window(pixmap: &mut Pixmap, t: f32) {
             Some(win_clip),
         );
 
-        let mut stars = [(0.0f32, 0.0f32, 0.0f32); 5];
+        let mut stars = [(0.0f32, 0.0f32, 0.0f32, (226u8, 238u8, 255u8)); 7];
         for (dst, &(nx, ny, p)) in stars.iter_mut().zip([
             (0.285, 0.292, 0.2),
+            (0.342, 0.305, 2.0),
             (0.390, 0.282, 1.4),
             (0.478, 0.310, 2.7),
             (0.562, 0.286, 0.9),
+            (0.625, 0.304, 3.1),
             (0.688, 0.296, 3.8),
         ].iter()) {
             let (lx, ly) = to_loc(nx, ny);
-            *dst = (lx, ly, p);
+            *dst = (lx, ly, p, (228, 240, 255));
         }
-        draw_twinkling_stars(pixmap, w, h, t, &stars, 1.45 * sf, Some(win_clip));
+        draw_twinkling_stars_ex(pixmap, w, h, t, &stars, 1.45 * sf, true, Some(win_clip));
 
         draw_rain_streaks(pixmap, w, h, t, 28, 11, 0.85, 42, 0.95 * sf, Some(win_clip));
         draw_rain_streaks(pixmap, w, h, t, 20, 73, 1.25, 62, 1.20 * sf, Some(win_clip));
         draw_rain_streaks(pixmap, w, h, t, 14, 151, 1.65, 80, 1.45 * sf, Some(win_clip));
+        draw_window_droplets(pixmap, w, h, t, 8, 41, sf, Some(win_clip));
     });
 }
 
@@ -878,18 +1043,19 @@ fn render_cabin_side_window(pixmap: &mut Pixmap, t: f32) {
     let to_loc = |nx: f32, ny: f32| -> (f32, f32) { ((nx - spec.nx) / spec.nw, (ny - spec.ny) / spec.nh) };
 
     with_cached_mask(AnimRegionKind::CabinSideWindow, w_u, h_u, |win_clip| {
-        let mut stars = [(0.0f32, 0.0f32, 0.0f32); 2];
+        let mut stars = [(0.0f32, 0.0f32, 0.0f32, (226u8, 238u8, 255u8)); 3];
         for (dst, &(nx, ny, p)) in stars
             .iter_mut()
-            .zip([(0.840, 0.238, 2.1), (0.955, 0.145, 4.4)].iter())
+            .zip([(0.840, 0.238, 2.1), (0.902, 0.188, 0.7), (0.955, 0.145, 4.4)].iter())
         {
             let (lx, ly) = to_loc(nx, ny);
-            *dst = (lx, ly, p);
+            *dst = (lx, ly, p, (228, 240, 255));
         }
-        draw_twinkling_stars(pixmap, w, h, t, &stars, 1.45 * sf, Some(win_clip));
+        draw_twinkling_stars_ex(pixmap, w, h, t, &stars, 1.45 * sf, true, Some(win_clip));
 
         draw_rain_streaks(pixmap, w, h, t, 14, 19, 0.68, 40, 0.95 * sf, Some(win_clip));
         draw_rain_streaks(pixmap, w, h, t, 10, 89, 1.05, 64, 1.30 * sf, Some(win_clip));
+        draw_window_droplets(pixmap, w, h, t, 5, 97, sf, Some(win_clip));
     });
 }
 
@@ -903,76 +1069,204 @@ pub fn render_anim_region(kind: AnimRegionKind, wp_path: &str, pixmap: &mut Pixm
         AnimRegionKind::CabinWindow => render_cabin_back_window(pixmap, t),
         AnimRegionKind::CabinSideWindow => render_cabin_side_window(pixmap, t),
         AnimRegionKind::FullCozyRain => {
-            let sf = (w / 1920.0).clamp(1.0, 3.0);
-            draw_rain_streaks(pixmap, w, h, t, 32, 5, 0.72, 42, 0.95 * sf, None);
-            draw_rain_streaks(pixmap, w, h, t, 20, 73, 1.08, 66, 1.30 * sf, None);
-            let glints = [
-                (0.14, 0.22, 0.4),
-                (0.23, 0.38, 1.3),
-                (0.32, 0.19, 2.5),
-                (0.42, 0.44, 0.8),
-                (0.51, 0.27, 3.1),
-                (0.60, 0.51, 1.9),
-                (0.69, 0.31, 4.0),
-                (0.77, 0.21, 2.2),
-                (0.85, 0.42, 0.6),
-                (0.91, 0.29, 3.6),
+            let sf = (w / 1200.0).clamp(0.8, 2.2);
+            draw_rain_streaks(pixmap, w, h, t, 46, 5, 0.62, 34, 0.85 * sf, None);
+            draw_rain_streaks(pixmap, w, h, t, 32, 73, 0.96, 56, 1.15 * sf, None);
+            draw_rain_streaks(pixmap, w, h, t, 18, 163, 1.36, 76, 1.45 * sf, None);
+            draw_window_droplets(pixmap, w, h, t, 14, 29, sf, None);
+
+            // Warm-amber & cool-cyan breathing window/city bokeh glints
+            let bokeh: [(f32, f32, f32, f32, (u8, u8, u8)); 14] = [
+                (0.11, 0.24, 0.4, 9.0, (255, 196, 128)),
+                (0.18, 0.56, 1.1, 13.0, (180, 218, 255)),
+                (0.24, 0.37, 1.9, 11.0, (255, 204, 146)),
+                (0.32, 0.19, 2.5, 8.0, (192, 224, 252)),
+                (0.41, 0.45, 0.8, 14.0, (255, 186, 118)),
+                (0.49, 0.26, 3.1, 9.5, (188, 222, 255)),
+                (0.56, 0.64, 1.5, 12.0, (255, 198, 134)),
+                (0.62, 0.39, 2.8, 10.0, (196, 226, 255)),
+                (0.69, 0.30, 4.0, 12.5, (255, 190, 124)),
+                (0.75, 0.52, 0.3, 10.5, (186, 220, 255)),
+                (0.81, 0.22, 2.2, 8.5, (255, 206, 148)),
+                (0.87, 0.43, 0.9, 13.5, (190, 224, 255)),
+                (0.92, 0.68, 3.3, 11.0, (255, 188, 120)),
+                (0.14, 0.78, 2.4, 10.0, (196, 226, 255)),
             ];
-            for (idx, &(nx, ny, ph)) in glints.iter().enumerate() {
-                let tw = (t * (1.1 + (idx % 3) as f32 * 0.45) + ph).sin() * 0.5 + 0.5;
-                let a = (14.0 + tw * 56.0).round() as u8;
-                let r = 2.2 * sf * (0.75 + 0.5 * tw);
+            for (idx, &(nx, ny, ph, base_r, (cr, cg, cb))) in bokeh.iter().enumerate() {
+                let tw = (t * (0.85 + (idx % 4) as f32 * 0.28) + ph).sin() * 0.5 + 0.5;
+                let a = (10.0 + tw * 34.0).round() as u8;
+                let r = base_r * sf * (0.85 + 0.30 * tw);
                 fill_radial_glow(
                     pixmap,
                     nx * w,
                     ny * h,
-                    r * 2.8,
-                    &[(0.0, (205, 224, 248, a)), (1.0, (205, 224, 248, 0))],
+                    r,
+                    &[
+                        (0.0, (cr, cg, cb, a)),
+                        (0.65, (cr, cg, cb, (a / 2))),
+                        (1.0, (cr, cg, cb, 0)),
+                    ],
                     None,
                 );
             }
         }
         AnimRegionKind::FullStarryNight => {
-            let sf = (w / 1920.0).clamp(1.0, 3.0);
-            let stars = [
-                (0.12, 0.16, 0.3),
-                (0.21, 0.11, 1.7),
-                (0.29, 0.22, 2.9),
-                (0.37, 0.14, 0.8),
-                (0.45, 0.20, 3.5),
-                (0.54, 0.12, 1.2),
-                (0.63, 0.19, 2.6),
-                (0.71, 0.14, 4.1),
-                (0.79, 0.23, 0.6),
-                (0.88, 0.17, 3.2),
-                (0.18, 0.31, 2.1),
-                (0.35, 0.30, 1.1),
-                (0.61, 0.28, 3.0),
-                (0.74, 0.33, 0.5),
+            let sf = (w / 1200.0).clamp(0.8, 2.2);
+            let stars: [(f32, f32, f32, (u8, u8, u8)); 28] = [
+                (0.08, 0.14, 0.3, (210, 230, 255)),
+                (0.13, 0.24, 1.9, (255, 244, 220)),
+                (0.18, 0.10, 0.8, (226, 238, 255)),
+                (0.22, 0.17, 2.4, (200, 226, 255)),
+                (0.27, 0.08, 3.1, (255, 236, 200)),
+                (0.31, 0.22, 1.2, (226, 238, 255)),
+                (0.36, 0.13, 0.5, (214, 234, 255)),
+                (0.41, 0.26, 2.7, (255, 242, 214)),
+                (0.46, 0.11, 3.8, (226, 238, 255)),
+                (0.51, 0.19, 1.5, (206, 228, 255)),
+                (0.55, 0.09, 0.4, (255, 240, 208)),
+                (0.60, 0.23, 2.9, (226, 238, 255)),
+                (0.64, 0.14, 4.1, (210, 232, 255)),
+                (0.69, 0.21, 1.1, (255, 244, 222)),
+                (0.73, 0.11, 3.3, (226, 238, 255)),
+                (0.78, 0.27, 0.7, (204, 228, 255)),
+                (0.82, 0.15, 2.2, (255, 238, 204)),
+                (0.87, 0.20, 4.4, (226, 238, 255)),
+                (0.92, 0.12, 1.6, (212, 232, 255)),
+                (0.16, 0.34, 2.1, (226, 238, 255)),
+                (0.25, 0.32, 0.9, (255, 242, 214)),
+                (0.34, 0.36, 3.4, (212, 234, 255)),
+                (0.44, 0.31, 1.8, (226, 238, 255)),
+                (0.54, 0.34, 4.0, (255, 240, 210)),
+                (0.66, 0.30, 0.6, (210, 232, 255)),
+                (0.76, 0.35, 2.8, (226, 238, 255)),
+                (0.85, 0.32, 1.3, (255, 244, 222)),
+                (0.94, 0.28, 3.6, (214, 234, 255)),
             ];
-            draw_twinkling_stars(pixmap, w, h, t, &stars, 1.65 * sf, None);
-            let shoot_cycle = t % 9.0;
-            if shoot_cycle < 0.7 {
-                let p = shoot_cycle / 0.7;
-                let sx = (0.24 + p * 0.22) * w;
-                let sy = (0.11 + p * 0.09) * h;
-                let tail = 0.065 * w;
-                let env = (p * std::f32::consts::PI).sin().max(0.0);
-                let a = (env * 165.0).round().clamp(0.0, 255.0) as u8;
-                if a > 2 {
-                    let mut paint = Paint::default();
-                    paint.set_color_rgba8(232, 242, 255, a);
-                    paint.anti_alias = true;
-                    let mut stroke = Stroke::default();
-                    stroke.width = 1.15 * sf;
-                    stroke.line_cap = LineCap::Round;
-                    let mut pb = PathBuilder::new();
-                    pb.move_to(sx - tail, sy - tail * 0.41);
-                    pb.line_to(sx, sy);
-                    if let Some(path) = pb.finish() {
-                        pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            draw_twinkling_stars_ex(pixmap, w, h, t, &stars, 1.65 * sf, true, None);
+
+            // Two alternating meteors with glowing heads & tapered luminous tails
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            let mut stroke = Stroke::default();
+            stroke.line_cap = LineCap::Round;
+            for &(period, dur, x0, y0, dx, dy) in &[
+                (7.5f32, 0.75f32, 0.20f32, 0.10f32, 0.24f32, 0.10f32),
+                (11.0, 0.65, 0.76, 0.12, -0.22, 0.11),
+            ] {
+                let cyc = (t + period * 0.3) % period;
+                if cyc < dur {
+                    let p = cyc / dur;
+                    let sx = (x0 + p * dx) * w;
+                    let sy = (y0 + p * dy) * h;
+                    let tail_x = sx - dx * 0.28 * w;
+                    let tail_y = sy - dy * 0.28 * h;
+                    let env = (p * std::f32::consts::PI).sin().max(0.0);
+                    let a = (env * 195.0).round().clamp(0.0, 255.0) as u8;
+                    if a > 3 {
+                        paint.set_color_rgba8(224, 240, 255, (a as f32 * 0.55).round() as u8);
+                        stroke.width = 2.0 * sf;
+                        let mut pb = PathBuilder::new();
+                        pb.move_to(tail_x, tail_y);
+                        pb.line_to(sx, sy);
+                        if let Some(path) = pb.finish() {
+                            pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+                        }
+                        fill_radial_glow(
+                            pixmap,
+                            sx,
+                            sy,
+                            4.5 * sf,
+                            &[(0.0, (255, 255, 255, a)), (1.0, (196, 224, 255, 0))],
+                            None,
+                        );
                     }
                 }
+            }
+
+            // 14 floating warm golden fireflies / ambient dust motes
+            for i in 0..14 {
+                let fi = i as f32;
+                let fx = (0.08 + ((fi * 0.618).fract()) * 0.84 + (t * 0.32 + fi * 1.3).sin() * 0.03) * w;
+                let fy = (0.48 + ((fi * 0.382).fract()) * 0.44 + (t * 0.45 + fi * 2.1).cos() * 0.03) * h;
+                let pulse = (t * (1.2 + (i % 4) as f32 * 0.35) + fi * 1.7).sin() * 0.5 + 0.5;
+                let a = (18.0 + pulse * 105.0).round() as u8;
+                fill_radial_glow(
+                    pixmap,
+                    fx,
+                    fy,
+                    (4.5 + pulse * 3.0) * sf,
+                    &[
+                        (0.0, (255, 238, 178, a)),
+                        (0.45, (255, 200, 108, (a as f32 * 0.55).round() as u8)),
+                        (1.0, (255, 180, 80, 0)),
+                    ],
+                    None,
+                );
+            }
+        }
+        AnimRegionKind::FullAuroraMist => {
+            let sf = (w / 1200.0).clamp(0.8, 2.2);
+            // 3 layered undulating aurora / atmospheric silk waves
+            draw_aurora_ribbon(
+                pixmap,
+                w,
+                h,
+                t,
+                0.24,
+                0.055,
+                1.4,
+                0.26,
+                0.0,
+                34.0 * sf,
+                (110, 232, 206, 28),
+                (64, 182, 212, 13),
+            );
+            draw_aurora_ribbon(
+                pixmap,
+                w,
+                h,
+                t,
+                0.31,
+                0.048,
+                1.9,
+                -0.21,
+                1.7,
+                28.0 * sf,
+                (148, 206, 255, 24),
+                (136, 128, 238, 11),
+            );
+            draw_aurora_ribbon(
+                pixmap,
+                w,
+                h,
+                t,
+                0.20,
+                0.038,
+                2.3,
+                0.18,
+                3.2,
+                22.0 * sf,
+                (168, 245, 224, 20),
+                (92, 196, 198, 9),
+            );
+
+            // 22 softly drifting atmospheric mist / light motes
+            for i in 0..22 {
+                let fi = i as f32;
+                let fx = (((fi * 0.618 + t * (0.014 + (i % 4) as f32 * 0.004)).fract()) * 1.06 - 0.03) * w;
+                let fy = (0.14 + ((fi * 0.382).fract()) * 0.72 + (t * 0.38 + fi * 1.5).sin() * 0.022) * h;
+                let pulse = (t * (0.9 + (i % 5) as f32 * 0.25) + fi * 2.3).sin() * 0.5 + 0.5;
+                let a = (14.0 + pulse * 58.0).round() as u8;
+                let r = (3.0 + (i % 3) as f32 * 1.4 + pulse * 1.5) * sf;
+                let tint = if i % 2 == 0 { (206, 238, 255) } else { (232, 242, 255) };
+                fill_radial_glow(
+                    pixmap,
+                    fx,
+                    fy,
+                    r * 2.4,
+                    &[(0.0, (tint.0, tint.1, tint.2, a)), (1.0, (tint.0, tint.1, tint.2, 0))],
+                    None,
+                );
             }
         }
     }
@@ -1010,23 +1304,34 @@ mod tests {
             Some(AnimScene::StarryNight)
         );
         assert_eq!(
-            AnimScene::from_wallpaper_path("/tmp/mango-alpine-mist-4k.png"),
+            AnimScene::from_wallpaper_path("/tmp/mango-aurora-silk-4k.jpg"),
+            Some(AnimScene::AuroraMist)
+        );
+        assert_eq!(
+            AnimScene::from_wallpaper_path("/tmp/mango-random-unlisted-wall.jpg"),
             None
         );
 
         assert_eq!(
             AnimScene::CozyRain.regions()[0].buffer_dims(1920, 1280, 2),
-            (0, 0, 1920, 1280, 3840, 2560, 2)
+            (0, 0, 1920, 1280, 1200, 800, 1)
+        );
+        assert_eq!(
+            AnimScene::AuroraMist.regions()[0].buffer_dims(1920, 1280, 2),
+            (0, 0, 1920, 1280, 1200, 800, 1)
         );
         for spec in AnimScene::FireplaceCabin.regions() {
-            let (_, _, _, _, _, _, bs) = spec.buffer_dims(1920, 1280, 2);
-            assert_eq!(bs, 2, "cabin region {:?} must use native scale 2", spec.kind);
+            let (_, _, lw, lh, bw, bh, bs) = spec.buffer_dims(1920, 1280, 2);
+            assert_eq!((bw, bh, bs), (lw, lh, 1));
         }
 
         for (kind, w, h) in [
             (AnimRegionKind::CabinFire, 140, 220),
             (AnimRegionKind::CabinMug, 100, 180),
             (AnimRegionKind::CabinWindow, 480, 260),
+            (AnimRegionKind::FullCozyRain, 480, 320),
+            (AnimRegionKind::FullStarryNight, 480, 320),
+            (AnimRegionKind::FullAuroraMist, 480, 320),
         ] {
             let mut p1 = Pixmap::new(w, h).expect("pixmap1");
             let mut p2 = Pixmap::new(w, h).expect("pixmap2");

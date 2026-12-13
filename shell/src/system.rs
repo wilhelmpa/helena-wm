@@ -873,6 +873,162 @@ pub fn set_power_profile(profile: &str) {
 }
 
 #[derive(Clone, Debug, Default)]
+pub struct SystemStats {
+    pub cpu_pct: u8,
+    pub cpu_temp_c: Option<i32>,
+    pub ram_pct: u8,
+    pub ram_used_gib: f32,
+    pub ram_total_gib: f32,
+    pub gpu_pct: Option<u8>,
+    pub gpu_temp_c: Option<i32>,
+    pub vram_used_mib: Option<u64>,
+    pub vram_total_mib: Option<u64>,
+}
+
+static PREV_CPU_SAMPLE: OnceLock<Mutex<Option<(u64, u64)>>> = OnceLock::new();
+
+fn parse_proc_stat_cpu(line: &str) -> Option<(u64, u64)> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "cpu" {
+        return None;
+    }
+    let vals: Vec<u64> = parts.filter_map(|s| s.parse::<u64>().ok()).collect();
+    if vals.len() < 4 {
+        return None;
+    }
+    let total: u64 = vals.iter().sum();
+    let idle = vals[3].saturating_add(*vals.get(4).unwrap_or(&0));
+    Some((total, idle))
+}
+
+fn parse_proc_meminfo(raw: &str) -> Option<(u8, f32, f32)> {
+    let mut total_kb = None;
+    let mut avail_kb = None;
+    let mut free_kb = None;
+    for line in raw.lines() {
+        let mut it = line.split_whitespace();
+        let key = it.next()?;
+        let val = it.next().and_then(|s| s.parse::<u64>().ok());
+        match key {
+            "MemTotal:" => total_kb = val,
+            "MemAvailable:" => avail_kb = val,
+            "MemFree:" => free_kb = val,
+            _ => {}
+        }
+        if total_kb.is_some() && avail_kb.is_some() {
+            break;
+        }
+    }
+    let total = total_kb.filter(|&v| v > 0)?;
+    let avail = avail_kb.or(free_kb).unwrap_or(0).min(total);
+    let used = total.saturating_sub(avail);
+    let pct = ((used * 100 + total / 2) / total).min(100) as u8;
+    const KIB_PER_GIB: f32 = 1024.0 * 1024.0;
+    Some((pct, used as f32 / KIB_PER_GIB, total as f32 / KIB_PER_GIB))
+}
+
+/// Seed the `/proc/stat` CPU delta baseline at startup so the first popup open shows accurate load.
+pub fn seed_cpu_sampler() {
+    if let Ok(raw) = fs::read_to_string("/proc/stat") {
+        if let Some(first) = raw.lines().next() {
+            if let Some(sample) = parse_proc_stat_cpu(first) {
+                if let Ok(mut g) = PREV_CPU_SAMPLE.get_or_init(|| Mutex::new(None)).lock() {
+                    *g = Some(sample);
+                }
+            }
+        }
+    }
+}
+
+/// Read live CPU/RAM/GPU telemetry directly from `/proc` and `/sys` (zero subprocess forks).
+pub fn read_system_stats() -> SystemStats {
+    let mut st = SystemStats::default();
+
+    if let Ok(raw) = fs::read_to_string("/proc/stat") {
+        if let Some(first) = raw.lines().next() {
+            if let Some((tot, idle)) = parse_proc_stat_cpu(first) {
+                let lock = PREV_CPU_SAMPLE.get_or_init(|| Mutex::new(None));
+                if let Ok(mut g) = lock.lock() {
+                    if let Some((prev_tot, prev_idle)) = *g {
+                        let dt = tot.saturating_sub(prev_tot);
+                        let di = idle.saturating_sub(prev_idle);
+                        if dt > 0 {
+                            let busy = dt.saturating_sub(di);
+                            st.cpu_pct = ((busy * 100 + dt / 2) / dt).min(100) as u8;
+                        }
+                    }
+                    *g = Some((tot, idle));
+                }
+            }
+        }
+    }
+
+    st.cpu_temp_c = read_sysfs("temp1/temp")
+        .or_else(|| read_sysfs("temp"))
+        .and_then(|s| s.parse::<i32>().ok())
+        .filter(|&v| (10..120).contains(&v))
+        .or_else(first_hwmon_cpu_temp);
+
+    if let Ok(mem_raw) = fs::read_to_string("/proc/meminfo") {
+        if let Some((pct, used_gib, total_gib)) = parse_proc_meminfo(&mem_raw) {
+            st.ram_pct = pct;
+            st.ram_used_gib = used_gib;
+            st.ram_total_gib = total_gib;
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir("/sys/class/drm") {
+        let mut cards: Vec<_> = entries
+            .flatten()
+            .filter(|e| {
+                let n = e.file_name();
+                let ns = n.to_string_lossy();
+                ns.starts_with("card") && !ns.contains('-')
+            })
+            .collect();
+        cards.sort_by_key(|e| e.file_name());
+        for card in cards {
+            let dev = card.path().join("device");
+            let busy = fs::read_to_string(dev.join("gpu_busy_percent"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u8>().ok())
+                .map(|v| v.min(100));
+            let vram_used = fs::read_to_string(dev.join("mem_info_vram_used"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024));
+            let vram_total = fs::read_to_string(dev.join("mem_info_vram_total"))
+                .ok()
+                .and_then(|s| s.trim().parse::<u64>().ok())
+                .map(|b| b / (1024 * 1024));
+            let mut gtemp = None;
+            if let Ok(hw_dirs) = fs::read_dir(dev.join("hwmon")) {
+                for hw in hw_dirs.flatten() {
+                    if let Ok(traw) = fs::read_to_string(hw.path().join("temp1_input")) {
+                        if let Ok(mv) = traw.trim().parse::<i32>() {
+                            let c = mv / 1000;
+                            if (10..120).contains(&c) {
+                                gtemp = Some(c);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if busy.is_some() || vram_used.is_some() || gtemp.is_some() {
+                st.gpu_pct = busy;
+                st.vram_used_mib = vram_used;
+                st.vram_total_mib = vram_total;
+                st.gpu_temp_c = gtemp;
+                break;
+            }
+        }
+    }
+
+    st
+}
+
+#[derive(Clone, Debug, Default)]
 pub struct K12FanState {
     pub present: bool,
     pub writable: bool,
@@ -1284,12 +1440,217 @@ fn run_nmcli_action(args: &[&str]) -> Result<(), String> {
         } else {
             err
         };
-        Err(if msg.is_empty() {
-            "Network command failed.".to_string()
+    Err(if msg.is_empty() {
+        "Network command failed.".to_string()
+    } else {
+        msg
+    })
+}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BtDevice {
+    pub mac: String,
+    pub name: String,
+    pub paired: bool,
+    pub connected: bool,
+    pub battery_pct: Option<u8>,
+    pub icon_kind: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BluetoothState {
+    pub available: bool,
+    pub powered: bool,
+    pub scanning: bool,
+    pub devices: Vec<BtDevice>,
+}
+
+fn parse_bt_device_lines(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        let Some(rest) = t.strip_prefix("Device ") else {
+            continue;
+        };
+        let mut parts = rest.splitn(2, ' ');
+        let Some(mac) = parts.next().map(str::trim).filter(|s| s.len() >= 11) else {
+            continue;
+        };
+        let name = parts.next().map(str::trim).unwrap_or("").to_string();
+        let disp = if name.is_empty() { mac.to_string() } else { name };
+        out.push((mac.to_string(), disp));
+    }
+    out
+}
+
+fn parse_bt_info(raw: &str) -> (bool, bool, Option<u8>, String) {
+    let mut paired = false;
+    let mut connected = false;
+    let mut battery = None;
+    let mut icon = String::new();
+    for line in raw.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Paired:") {
+            paired = v.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(v) = t.strip_prefix("Connected:") {
+            connected = v.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(v) = t.strip_prefix("Icon:") {
+            icon = v.trim().to_string();
+        } else if let Some(v) = t.strip_prefix("Battery Percentage:") {
+            if let (Some(l), Some(r)) = (v.find('('), v.find(')')) {
+                if l < r {
+                    if let Ok(pct) = v[l + 1..r].trim().parse::<u8>() {
+                        battery = Some(pct.min(100));
+                    }
+                }
+            }
+        }
+    }
+    (paired, connected, battery, icon)
+}
+
+fn run_bluetoothctl_action(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("bluetoothctl")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let combined = if stdout.is_empty() {
+        stderr
+    } else if stderr.is_empty() {
+        stdout
+    } else {
+        format!("{stdout} {stderr}")
+    };
+    if out.status.success() {
+        Ok(combined)
+    } else {
+        Err(if combined.is_empty() {
+            "Bluetooth command failed.".to_string()
         } else {
-            msg
+            combined
         })
     }
+}
+
+pub fn read_bluetooth_state() -> BluetoothState {
+    let Some(show_raw) = run_capture("bluetoothctl", &["show"]) else {
+        return BluetoothState::default();
+    };
+    if !show_raw.contains("Controller ") {
+        return BluetoothState::default();
+    }
+    let mut powered = false;
+    let mut scanning = false;
+    for line in show_raw.lines() {
+        let t = line.trim();
+        if let Some(v) = t.strip_prefix("Powered:") {
+            powered = v.trim().eq_ignore_ascii_case("yes");
+        } else if let Some(v) = t.strip_prefix("Discovering:") {
+            scanning = v.trim().eq_ignore_ascii_case("yes");
+        }
+    }
+    if !powered {
+        return BluetoothState {
+            available: true,
+            powered: false,
+            scanning: false,
+            devices: Vec::new(),
+        };
+    }
+
+    let connected_set: HashSet<String> = run_capture("bluetoothctl", &["devices", "Connected"])
+        .map(|s| parse_bt_device_lines(&s).into_iter().map(|(m, _)| m).collect())
+        .unwrap_or_default();
+    let paired_set: HashSet<String> = run_capture("bluetoothctl", &["devices", "Paired"])
+        .map(|s| parse_bt_device_lines(&s).into_iter().map(|(m, _)| m).collect())
+        .unwrap_or_default();
+    let all_raw = run_capture("bluetoothctl", &["devices"]).unwrap_or_default();
+
+    let mut by_mac: BTreeMap<String, BtDevice> = BTreeMap::new();
+    for (mac, name) in parse_bt_device_lines(&all_raw) {
+        let conn = connected_set.contains(&mac);
+        let pair = paired_set.contains(&mac) || conn;
+        by_mac.entry(mac.clone()).or_insert(BtDevice {
+            mac,
+            name,
+            paired: pair,
+            connected: conn,
+            battery_pct: None,
+            icon_kind: String::new(),
+        });
+    }
+
+    let mut devices: Vec<BtDevice> = by_mac.into_values().collect();
+    devices.sort_by(|a, b| {
+        b.connected
+            .cmp(&a.connected)
+            .then_with(|| b.paired.cmp(&a.paired))
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
+
+    let mut paired_budget = 12usize;
+    for dev in &mut devices {
+        if !dev.connected && (!dev.paired || paired_budget == 0) {
+            continue;
+        }
+        if !dev.connected && dev.paired {
+            paired_budget -= 1;
+        }
+        if let Some(info_raw) = run_capture("bluetoothctl", &["info", &dev.mac]) {
+            let (p, c, bat, ico) = parse_bt_info(&info_raw);
+            dev.paired |= p;
+            dev.connected |= c;
+            dev.battery_pct = bat;
+            dev.icon_kind = ico;
+        }
+    }
+
+    BluetoothState {
+        available: true,
+        powered,
+        scanning,
+        devices,
+    }
+}
+
+pub fn set_bluetooth_powered(on: bool) -> Result<(), String> {
+    run_bluetoothctl_action(&["power", if on { "on" } else { "off" }]).map(|_| ())
+}
+
+pub fn scan_bluetooth_brief() -> Result<(), String> {
+    let _ = Command::new("bluetoothctl")
+        .args(["--timeout", "4", "scan", "on"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn connect_bluetooth_device(mac: &str, paired: bool) -> Result<(), String> {
+    if !paired {
+        let _ = run_bluetoothctl_action(&["pair", mac]);
+        let _ = run_bluetoothctl_action(&["trust", mac]);
+    }
+    let out = run_bluetoothctl_action(&["connect", mac])?;
+    if out.contains("Failed to connect") {
+        Err(out)
+    } else {
+        Ok(())
+    }
+}
+
+pub fn disconnect_bluetooth_device(mac: &str) -> Result<(), String> {
+    run_bluetoothctl_action(&["disconnect", mac]).map(|_| ())
+}
+
+pub fn remove_bluetooth_device(mac: &str) -> Result<(), String> {
+    run_bluetoothctl_action(&["remove", mac]).map(|_| ())
 }
 
 pub fn set_wifi_enabled(enabled: bool) -> Result<(), String> {
@@ -6555,5 +6916,44 @@ Metadata, DUP: total=4.00GiB, used=1.55GiB
             &mut p,
             "changed:\n\tid: 48\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Device (version 3)\n"
         ));
+    }
+
+    #[test]
+    fn test_parse_proc_stat_and_meminfo() {
+        use super::{parse_proc_meminfo, parse_proc_stat_cpu};
+        let (tot1, idle1) =
+            parse_proc_stat_cpu("cpu  1000 0 500 8000 500 0 0 0 0 0").expect("stat 1");
+        assert_eq!(tot1, 10000);
+        assert_eq!(idle1, 8500);
+
+        let (tot2, idle2) =
+            parse_proc_stat_cpu("cpu  1250 0 650 8600 500 0 0 0 0 0").expect("stat 2");
+        let dt = tot2 - tot1;
+        let di = idle2 - idle1;
+        let pct = (dt - di) * 100 / dt;
+        assert_eq!(pct, 40);
+
+        let mem = "MemTotal:       33554432 kB\nMemFree:         4194304 kB\nMemAvailable:   16777216 kB\n";
+        let (rpct, used_g, tot_g) = parse_proc_meminfo(mem).expect("meminfo");
+        assert_eq!(rpct, 50);
+        assert!((used_g - 16.0).abs() < 0.01);
+        assert!((tot_g - 32.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_parse_bluetoothctl_output() {
+        use super::{parse_bt_device_lines, parse_bt_info};
+        let list = "Device 74:77:86:93:D7:1B AirPods Pro\nDevice AA:BB:CC:DD:EE:FF Keychron K3\n";
+        let parsed = parse_bt_device_lines(list);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], ("74:77:86:93:D7:1B".into(), "AirPods Pro".into()));
+        assert_eq!(parsed[1], ("AA:BB:CC:DD:EE:FF".into(), "Keychron K3".into()));
+
+        let info = "\tPaired: yes\n\tConnected: yes\n\tIcon: audio-headset\n\tBattery Percentage: 0x55 (85)\n";
+        let (paired, connected, bat, ico) = parse_bt_info(info);
+        assert!(paired);
+        assert!(connected);
+        assert_eq!(bat, Some(85));
+        assert_eq!(ico, "audio-headset");
     }
 }

@@ -1902,9 +1902,7 @@ impl AppState {
             return;
         }
         self.anim_tick_counter = self.anim_tick_counter.wrapping_add(1);
-        if scene == crate::wp_anim::AnimScene::StarryNight && (self.anim_tick_counter % 2) != 0 {
-            return;
-        }
+        let _ = scene;
 
         let wp_fallback: String;
         let wp_path: &str = if !self.menu.current_wp.is_empty() {
@@ -3606,9 +3604,29 @@ impl AppState {
                 }
             }
             "toggle" | "open" if parts.len() >= 2 => {
-                let Some(kind) = MenuKind::from_str(parts[1]) else {
+                let target_cmd = parts[1];
+                let Some(kind) = MenuKind::from_str(target_cmd) else {
                     return;
                 };
+                if kind == MenuKind::Network {
+                    let want_tab = match target_cmd {
+                        "bluetooth" | "bt" => crate::menu::ConnectionsTab::Bluetooth,
+                        _ => crate::menu::ConnectionsTab::Network,
+                    };
+                    if parts[0] == "toggle" && self.menu.kind == Some(MenuKind::Network) {
+                        if self.menu.conn_tab != want_tab {
+                            self.menu.conn_tab = want_tab;
+                            self.menu.scroll_y = 0.0;
+                            self.redraw_menu();
+                        } else {
+                            self.close_menu();
+                        }
+                    } else {
+                        self.menu.conn_tab = want_tab;
+                        self.open_menu(kind, parts.get(2).copied());
+                    }
+                    return;
+                }
                 if parts[0] == "toggle" && self.menu.kind == Some(kind) {
                     self.close_menu();
                 } else {
@@ -5375,6 +5393,9 @@ impl PointerHandler for AppState {
                                                         PillAction::PowerProfile if left => {
                                                             self.schedule_delayed_refresh("powerprofile");
                                                         }
+                                                        PillAction::Menu(ref kind) if kind == "fan" && right => {
+                                                            self.schedule_delayed_refresh("powerprofile");
+                                                        }
                                                         PillAction::Updates if right => {
                                                             self.status.updates_checking = true;
                                                             self.mark_all_bars_dirty();
@@ -6359,6 +6380,24 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
                 state.redraw_menu();
             }
         }
+        BgMessage::BluetoothStateLoaded(bt) => {
+            state.menu.bt_busy = false;
+            state.menu.bt_state = bt;
+            if state.menu.kind == Some(MenuKind::Network) {
+                state.redraw_menu();
+            }
+        }
+        BgMessage::BluetoothActionDone(res, bt) => {
+            state.menu.bt_busy = false;
+            match res {
+                Ok(()) => state.menu.bt_status_msg = None,
+                Err(err) => state.menu.bt_status_msg = Some(err),
+            }
+            state.menu.bt_state = bt;
+            if state.menu.kind == Some(MenuKind::Network) {
+                state.redraw_menu();
+            }
+        }
         BgMessage::MediaPlayers(players) => {
             for p in &players {
                 if p.playing {
@@ -6423,8 +6462,9 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
         BgMessage::FanChanged => {
             state.menu.fan_busy = false;
             state.menu.fan_state = read_fan_state();
+            state.menu.sys_stats = crate::system::read_system_stats();
             state.request_status_refresh("fan");
-            if state.menu.kind == Some(MenuKind::Fan) {
+            if matches!(state.menu.kind, Some(MenuKind::Fan | MenuKind::PowerProfile)) {
                 state.redraw_menu();
             }
         }
@@ -6555,6 +6595,7 @@ fn main() {
     start_monitor_watcher(bg_tx.clone(), Arc::clone(&stop), Arc::clone(&watch_mon_child));
     start_desktop_watcher(bg_tx.clone(), Arc::clone(&stop));
     crate::system::start_pipewire_watcher(bg_tx.clone(), Arc::clone(&stop));
+    crate::system::seed_cpu_sampler();
 
     let min_tracker = MinimizePositionTracker::new();
     min_tracker.start(bg_tx.clone());
@@ -6763,18 +6804,18 @@ fn main() {
         }
     });
 
-    // Adaptive ~12.5fps animation tick when live wallpaper overlays are active, else 30s idle check
-    let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_millis(80)), move |_, _, state| {
+    // Adaptive 20fps animation tick when live wallpaper overlays are active, else 1s idle check
+    let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_millis(50)), move |_, _, state| {
         if state.menu.shell_config.wallpaper_anim_enabled {
             if !state.wallpaper_anims.is_empty() {
                 state.tick_wallpaper_anim();
-                return TimeoutAction::ToDuration(Duration::from_millis(80));
+                return TimeoutAction::ToDuration(Duration::from_millis(50));
             }
             if state.active_anim_scene().is_some() {
                 return TimeoutAction::ToDuration(Duration::from_millis(250));
             }
         }
-        TimeoutAction::ToDuration(Duration::from_secs(30))
+        TimeoutAction::ToDuration(Duration::from_millis(1000))
     });
 
     // Adaptive periodic tick: 1s idle cadence (180ms only while a fullscreen/auto-hide/text timer is active)
@@ -6890,8 +6931,11 @@ fn main() {
                     });
                 }
             }
-            if sec_ticks % 2 == 0 && state.menu.kind == Some(MenuKind::Fan) && !state.menu.fan_busy {
-                state.menu.fan_state = read_fan_state();
+            if matches!(state.menu.kind, Some(MenuKind::Fan | MenuKind::PowerProfile)) {
+                state.menu.sys_stats = crate::system::read_system_stats();
+                if !state.menu.fan_busy {
+                    state.menu.fan_state = read_fan_state();
+                }
                 state.redraw_menu();
             }
             if sec_ticks % 5 == 0 {
