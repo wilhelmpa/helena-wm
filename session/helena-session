@@ -10,8 +10,20 @@ export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-helena}"
 export MOZ_ENABLE_WAYLAND="${MOZ_ENABLE_WAYLAND:-1}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland;xcb}"
 
-CFG_DIR="${HELENA_CONFIG_DIR:-$HOME/.config/helena}"
-DEFAULTS_DIR="/usr/local/share/helena/defaults"
+SHARE_DIR="/usr/local/share/helena"
+if [ -d "/usr/share/helena/defaults" ]; then
+  SHARE_DIR="/usr/share/helena"
+fi
+
+if [ -d "$SHARE_DIR/xdg-data" ]; then
+  export XDG_DATA_DIRS="$SHARE_DIR/xdg-data:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+fi
+if [ -d "$SHARE_DIR/xdg-config" ]; then
+  export XDG_CONFIG_DIRS="$SHARE_DIR/xdg-config:${XDG_CONFIG_DIRS:-/etc/xdg}"
+fi
+
+CFG_DIR="${HELENA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/helena}"
+DEFAULTS_DIR="$SHARE_DIR/defaults"
 
 mkdir -p "$CFG_DIR"
 for f in config.conf shell-config.json theme.json; do
@@ -20,12 +32,25 @@ for f in config.conf shell-config.json theme.json; do
   fi
 done
 
-if [ ! -e "$CFG_DIR/scripts" ] && [ -d "/usr/local/share/helena/scripts" ]; then
-  ln -s "/usr/local/share/helena/scripts" "$CFG_DIR/scripts"
+if [ ! -e "$CFG_DIR/scripts" ] && [ -d "$SHARE_DIR/scripts" ]; then
+  ln -s "$SHARE_DIR/scripts" "$CFG_DIR/scripts"
 fi
 
-if [ ! -e "$CFG_DIR/wallpapers" ] && [ -d "/usr/local/share/helena/wallpapers" ]; then
-  ln -s "/usr/local/share/helena/wallpapers" "$CFG_DIR/wallpapers"
+if [ ! -e "$CFG_DIR/wallpapers" ] && [ -d "$SHARE_DIR/wallpapers" ]; then
+  ln -s "$SHARE_DIR/wallpapers" "$CFG_DIR/wallpapers"
+fi
+
+# Zero-copy GTK4 theme linkage on first login if the user has no custom gtk.css.
+GTK4_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gtk-4.0"
+if [ ! -e "$GTK4_DIR/gtk.css" ] && [ -f "$SHARE_DIR/dotfiles/gtk-4.0/gtk.css" ]; then
+  mkdir -p "$GTK4_DIR"
+  if [ ! -e "$GTK4_DIR/colloid-grey-nord" ] && [ -d "$SHARE_DIR/dotfiles/gtk-4.0/colloid-grey-nord" ]; then
+    ln -sfn "$SHARE_DIR/dotfiles/gtk-4.0/colloid-grey-nord" "$GTK4_DIR/colloid-grey-nord"
+  fi
+  ln -sfn "$SHARE_DIR/dotfiles/gtk-4.0/gtk.css" "$GTK4_DIR/gtk.css"
+  if [ ! -e "$GTK4_DIR/helena-wallpaper-colors.css" ] && [ -f "$SHARE_DIR/dotfiles/gtk-4.0/helena-wallpaper-colors.css" ]; then
+    cp -a "$SHARE_DIR/dotfiles/gtk-4.0/helena-wallpaper-colors.css" "$GTK4_DIR/helena-wallpaper-colors.css"
+  fi
 fi
 
 if [ -f "$CFG_DIR/config.conf" ]; then

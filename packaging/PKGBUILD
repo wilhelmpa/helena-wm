@@ -1,0 +1,65 @@
+# Maintainer: Helena Desktop Maintainers
+pkgname=helena-desktop
+pkgver=0.19.13
+pkgrel=1
+pkgdesc="Lightweight unified Wayland desktop environment (Helena WM + Rust Shell)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/wilhelmpa/helena-wm"
+license=('GPL-3.0-or-later')
+depends=(
+  'wlroots' 'scenefx' 'wayland' 'libxkbcommon' 'libinput' 'pixman' 'libdrm'
+  'pcre2' 'libcjson' 'pango' 'cairo' 'libxcb' 'xcb-util-wm' 'libglvnd' 'libx11'
+  'swaybg' 'mako' 'swayidle' 'wireplumber' 'pipewire' 'grim' 'wl-clipboard'
+  'wf-recorder' 'ddcutil' 'playerctl' 'networkmanager' 'lxqt-policykit'
+  'python' 'imagemagick' 'xdg-utils' 'gtk3' 'gtk4'
+)
+makedepends=('git' 'meson' 'ninja' 'gcc' 'pkgconf' 'wayland-protocols' 'rust' 'cargo')
+source=("${pkgname}::git+https://github.com/wilhelmpa/helena-wm.git")
+sha256sums=('SKIP')
+
+build() {
+  cd "${srcdir}/${pkgname}"
+  meson setup compositor/build compositor \
+    --prefix=/usr \
+    --sysconfdir=/etc \
+    --buildtype=release
+  ninja -C compositor/build
+
+  cd shell
+  cargo build --release
+}
+
+package() {
+  cd "${srcdir}/${pkgname}"
+  DESTDIR="${pkgdir}" ninja -C compositor/build install
+
+  install -Dm0755 shell/target/release/helena-shell-rs "${pkgdir}/usr/bin/helena-shell-rs"
+  install -Dm0755 scripts/helena-shell "${pkgdir}/usr/bin/helena-shell"
+  install -Dm0755 session/helena-session "${pkgdir}/usr/bin/helena-session"
+
+  install -Dm0644 session/helena.desktop "${pkgdir}/usr/share/wayland-sessions/helena.desktop"
+  sed -i 's|^Exec=.*|Exec=/usr/bin/helena-session|' "${pkgdir}/usr/share/wayland-sessions/helena.desktop"
+
+  mkdir -p \
+    "${pkgdir}/usr/share/helena/scripts" \
+    "${pkgdir}/usr/share/helena/defaults" \
+    "${pkgdir}/usr/share/helena/wallpapers" \
+    "${pkgdir}/usr/share/helena/dotfiles" \
+    "${pkgdir}/usr/share/helena/xdg-config/ghostty" \
+    "${pkgdir}/usr/share/helena/xdg-data/icons" \
+    "${pkgdir}/usr/share/helena/xdg-data/themes" \
+    "${pkgdir}/usr/share/icons/Colloid-Nord-Yaru-Blue" \
+    "${pkgdir}/usr/share/themes/Colloid-Grey-Dark-Nord"
+
+  cp -aT scripts "${pkgdir}/usr/share/helena/scripts"
+  cp -aT session/defaults "${pkgdir}/usr/share/helena/defaults"
+  cp -aT assets/wallpapers "${pkgdir}/usr/share/helena/wallpapers"
+  cp -aT assets/dotfiles "${pkgdir}/usr/share/helena/dotfiles"
+  cp -aT assets/dotfiles/ghostty "${pkgdir}/usr/share/helena/xdg-config/ghostty"
+  cp -aT assets/dotfiles/icons "${pkgdir}/usr/share/helena/xdg-data/icons"
+  cp -aT assets/dotfiles/themes "${pkgdir}/usr/share/helena/xdg-data/themes"
+  cp -aT assets/dotfiles/icons/Colloid-Nord-Yaru-Blue "${pkgdir}/usr/share/icons/Colloid-Nord-Yaru-Blue"
+  cp -aT assets/dotfiles/themes/Colloid-Grey-Dark-Nord "${pkgdir}/usr/share/themes/Colloid-Grey-Dark-Nord"
+
+  install -Dm0644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

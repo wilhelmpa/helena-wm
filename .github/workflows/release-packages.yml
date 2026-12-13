@@ -1,0 +1,41 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-fedora-rpm:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - name: Install build dependencies
+        run: |
+          dnf install -y \
+            git meson ninja-build gcc pkgconf-pkg-config rpm-build \
+            wlroots-devel scenefx-devel wayland-devel wayland-protocols-devel \
+            libxkbcommon-devel libinput-devel pixman-devel libdrm-devel \
+            pcre2-devel cjson-devel pango-devel cairo-devel \
+            libxcb-devel xcb-util-wm-devel libglvnd-devel libX11-devel \
+            cargo rust tar gzip
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build single-package RPM
+        run: ./packaging/build-rpm.sh
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: helena-desktop-rpm
+          path: dist/*.rpm
+
+      - name: Attach RPM to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.rpm

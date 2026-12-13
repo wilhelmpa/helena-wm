@@ -12,6 +12,8 @@ elif command -v helena-shell-rs >/dev/null 2>&1; then
     BIN="$(command -v helena-shell-rs)"
 elif [ -x "/usr/local/bin/helena-shell-rs" ]; then
     BIN="/usr/local/bin/helena-shell-rs"
+elif [ -x "/usr/bin/helena-shell-rs" ]; then
+    BIN="/usr/bin/helena-shell-rs"
 else
     BIN="$REPO_DIR/shell/target/release/helena-shell-rs"
 fi

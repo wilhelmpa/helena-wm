@@ -76,12 +76,27 @@ Helena places invisible `4×4 px` `Layer::Overlay` corner sensors (`sync_hot_cor
 
 ---
 
-## Quick Start & Safe Installation
+## Quick Start & Single-Package Installation
 
-> **Non-Destructive & Side-by-Side Safe:**
-> - **Automatic Backups:** Existing user configs and `gsettings` values are backed up to `~/.local/state/helena/backups/<timestamp>/` before anything is modified.
-> - **Isolated Namespace:** Uses `helena-wm`, `helena-msg`, `~/.config/helena/`, and `/usr/share/wayland-sessions/helena.desktop` — never overwrites an existing `~/.config/mango/` or `/usr/bin/mango` installation.
-> - **File-Level Precision:** Pick **Full Helena Desktop**, **Minimal** (compositor + shell only; keeps existing GTK/icons/Ghostty/Mako), or **Custom Selection**.
+> **Zero-Copy Bundling & Side-by-Side Safe:**
+> - **All-in-One Package:** Themes (`Colloid-Grey-Dark-Nord`), custom icons (`Colloid-Nord-Yaru-Blue`), Mako, Ghostty defaults, Wayland portals, wallpapers, and binaries live under `/usr/share/helena/` (and `/usr/share/{icons,themes}`) and are wired cleanly via `helena-session` (`XDG_DATA_DIRS`, `XDG_CONFIG_DIRS`, first-run non-destructive GTK4 symlinks).
+> - **Zero Clobbering:** Never overwrites an existing `~/.config/mango/`, `/usr/bin/mango`, or custom user GTK/Ghostty/Mako configs.
+
+### Option A: Prebuilt Single Package (Fedora `.rpm` / Arch `PKGBUILD`)
+
+```bash
+# Build a local Fedora/RHEL/Nobara single RPM into dist/ (or download from GitHub Releases)
+./packaging/build-rpm.sh
+sudo dnf install ./dist/helena-desktop-*.rpm
+```
+
+On **Arch / CachyOS / Manjaro**, use [`packaging/PKGBUILD`](packaging/PKGBUILD):
+
+```bash
+cd packaging && makepkg -si
+```
+
+### Option B: From Source via `install.sh` (Interactive & Custom Presets)
 
 ```bash
 git clone https://github.com/wilhelmpa/helena-wm.git ~/helena-wm
@@ -152,7 +167,8 @@ helena-session
 ├── compositor/                  # Integrated MangoWM 0.19.13 fork (helena-wm, helena-msg, helena-nag)
 ├── shell/                       # Native Rust Wayland desktop shell (helena-shell-rs)
 ├── session/                     # Wayland session entry (helena.desktop, helena-session) & clean defaults
-├── scripts/                     # Runtime helper scripts (helena-shell, wallpaper, hardware probes, restore-theme)
+├── packaging/                   # Single-package Fedora RPM spec, build-rpm.sh & Arch PKGBUILD
+├── scripts/                     # Runtime helper scripts (helena-shell, start-mako, wallpaper, hardware probes)
 ├── assets/
 │   ├── dotfiles/                # Colloid-Grey-Dark-Nord GTK3/GTK4, Colloid-Nord-Yaru-Blue icons, Ghostty, Mako
 │   ├── wallpapers/              # 38 bundled 4K raster wallpapers + 12 tintable SVGs (wallpapers/svg/)

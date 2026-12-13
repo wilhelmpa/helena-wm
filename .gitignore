@@ -2,6 +2,8 @@
 shell/target/
 shell/.sentry-native/
 compositor/build/
+dist/
+*.rpm
 
 # Python caches
 scripts/__pycache__/
