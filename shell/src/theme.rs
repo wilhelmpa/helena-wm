@@ -672,6 +672,7 @@ struct BarBlurKey {
 }
 
 static WALLPAPER_CACHE: OnceLock<Mutex<Option<Arc<CachedWallpaper>>>> = OnceLock::new();
+static WALLPAPER_TONAL_CACHE: OnceLock<Mutex<Option<(String, u16, u8)>>> = OnceLock::new();
 static BAR_BLUR_CACHE: OnceLock<Mutex<Vec<(BarBlurKey, Arc<BarBlurStrip>)>>> = OnceLock::new();
 
 fn load_cached_wallpaper(path: &str) -> Option<Arc<CachedWallpaper>> {
@@ -742,6 +743,11 @@ fn load_cached_wallpaper(path: &str) -> Option<Arc<CachedWallpaper>> {
         tonal_hue,
         tonal_sat,
     });
+    let (th, ts) = tonal_hs_from_cached(&arc);
+    let tonal_cache = WALLPAPER_TONAL_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(mut tg) = tonal_cache.lock() {
+        *tg = Some((path.to_string(), th, ts));
+    }
     if let Ok(mut guard) = cache.lock() {
         *guard = Some(Arc::clone(&arc));
     }
@@ -758,6 +764,9 @@ fn tonal_hs_from_cached(cw: &CachedWallpaper) -> (u16, u8) {
 }
 
 pub fn current_wallpaper_tonal_hs(path: &str) -> Option<(u16, u8)> {
+    if let Some(hit) = cached_wallpaper_tonal_hs(path) {
+        return Some(hit);
+    }
     let cw = load_cached_wallpaper(path)?;
     Some(tonal_hs_from_cached(&cw))
 }
@@ -765,6 +774,15 @@ pub fn current_wallpaper_tonal_hs(path: &str) -> Option<(u16, u8)> {
 pub fn cached_wallpaper_tonal_hs(path: &str) -> Option<(u16, u8)> {
     if path.is_empty() {
         return None;
+    }
+    if let Some(tc) = WALLPAPER_TONAL_CACHE.get() {
+        if let Ok(tg) = tc.lock() {
+            if let Some((ref p, h, s)) = *tg {
+                if p == path {
+                    return Some((h, s));
+                }
+            }
+        }
     }
     let cache = WALLPAPER_CACHE.get_or_init(|| Mutex::new(None));
     let guard = cache.lock().ok()?;
@@ -975,11 +993,18 @@ pub fn get_bar_blur_strip(
         premul_rgba,
     });
     if let Ok(mut guard) = cache.lock() {
-        guard.retain(|(k, _)| *k != key);
-        if guard.len() >= 8 {
+        guard.retain(|(k, _)| *k != key && k.path == wp_path);
+        while guard.len() >= 4 {
             guard.remove(0);
         }
         guard.push((key, Arc::clone(&strip)));
+    }
+    // Release decoded ~2.1 MiB wallpaper RGB buffer once blur strip & tonal HS are cached
+    drop(cw);
+    if let Some(wc) = WALLPAPER_CACHE.get() {
+        if let Ok(mut wg) = wc.lock() {
+            *wg = None;
+        }
     }
     Some(strip)
 }

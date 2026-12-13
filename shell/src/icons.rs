@@ -1258,6 +1258,13 @@ impl IconResolver {
         self.raster_cache.clear();
     }
 
+    pub fn trim_cache(&mut self) {
+        if self.raster_cache.len() > 64 {
+            self.raster_cache.clear();
+            self.raster_cache.shrink_to_fit();
+        }
+    }
+
     pub fn get_icon(&mut self, icon_name: &str, target_px: u32) -> Option<CachedIcon> {
         let key_name = icon_name.trim();
         if key_name.is_empty() {
@@ -1270,6 +1277,9 @@ impl IconResolver {
         let loaded = self
             .resolve_icon_path(key_name)
             .and_then(|path| render_icon_file(&path, target_px));
+        if self.raster_cache.len() >= 128 {
+            self.raster_cache.clear();
+        }
         self.raster_cache.insert(key, loaded.clone());
         loaded
     }

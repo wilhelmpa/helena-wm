@@ -638,7 +638,7 @@ pub fn read_audio_label() -> String {
 
 pub fn list_audio_sinks() -> Vec<AudioSink> {
     let (def_id, _, _, _) = get_default_sink_info();
-    let Some(raw) = run_capture("pw-dump", &[]) else {
+    let Some(raw) = run_capture("pw-dump", &["Node"]) else {
         return Vec::new();
     };
     let Ok(vals) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) else {
@@ -2538,7 +2538,7 @@ pub fn apply_mango_window_style(
         6..=8 => (2, 4),
         9..=11 => (3, 5),
         12..=14 => (3, 6),
-        _ => (4, 6),
+        _ => (3, 7),
     };
     let b_val = if blur_enabled { "1" } else { "0" };
     let border_px = if border_on { "1" } else { "0" };
@@ -5325,9 +5325,9 @@ fn read_proc_ancestors(pid: u32) -> Vec<u32> {
     ancestors
 }
 
-/// Query currently running audio output streams via `pw-dump` and enrich each with parent PIDs.
+/// Query currently running audio output streams via `pw-dump Node` and enrich each with parent PIDs.
 pub fn read_audio_active_streams() -> Vec<ActiveAudioStream> {
-    let Some(raw) = run_capture("pw-dump", &[]) else {
+    let Some(raw) = run_capture("pw-dump", &["Node"]) else {
         return Vec::new();
     };
     let mut streams = parse_pw_dump_audio_streams(&raw);
@@ -5335,6 +5335,418 @@ pub fn read_audio_active_streams() -> Vec<ActiveAudioStream> {
         st.ancestors = read_proc_ancestors(st.pid);
     }
     streams
+}
+
+#[derive(Default)]
+struct PwMonParser {
+    known_nodes: HashSet<u64>,
+    cur_action: u8, // 0=none, 1=added, 2=changed, 3=removed
+    cur_id: Option<u64>,
+    cur_is_node_or_dev: bool,
+    cur_emitted: bool,
+}
+
+impl PwMonParser {
+    fn flush_block(&mut self) -> bool {
+        let act = self.cur_action;
+        let id_opt = self.cur_id.take();
+        let is_nd = self.cur_is_node_or_dev;
+        let emitted = self.cur_emitted;
+        self.cur_action = 0;
+        self.cur_is_node_or_dev = false;
+        self.cur_emitted = false;
+        if emitted {
+            return false;
+        }
+        let Some(id) = id_opt else {
+            return false;
+        };
+        match act {
+            1 => {
+                if is_nd {
+                    self.known_nodes.insert(id);
+                    true
+                } else {
+                    false
+                }
+            }
+            2 => {
+                if is_nd {
+                    self.known_nodes.insert(id);
+                    true
+                } else {
+                    self.known_nodes.contains(&id)
+                }
+            }
+            3 => self.known_nodes.remove(&id),
+            _ => false,
+        }
+    }
+
+    fn feed_line(&mut self, raw_line: &str) -> bool {
+        let raw_line = raw_line.trim_end_matches('\r');
+        if raw_line.starts_with("added:") {
+            let hit = self.flush_block();
+            self.cur_action = 1;
+            return hit;
+        }
+        if raw_line.starts_with("changed:") {
+            let hit = self.flush_block();
+            self.cur_action = 2;
+            return hit;
+        }
+        if raw_line.starts_with("removed:") {
+            let hit = self.flush_block();
+            self.cur_action = 3;
+            return hit;
+        }
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("id:") {
+            self.cur_id = rest.trim().parse::<u64>().ok();
+            if self.cur_action == 3 {
+                return self.flush_block();
+            }
+        } else if let Some(rest) = line.strip_prefix("type:") {
+            let t = rest.trim();
+            if t.starts_with("PipeWire:Interface:Node") || t.starts_with("PipeWire:Interface:Device")
+            {
+                self.cur_is_node_or_dev = true;
+                if let Some(id) = self.cur_id {
+                    self.known_nodes.insert(id);
+                    self.cur_emitted = true;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+/// Start an event-driven `pw-mon` watcher thread that signals PipeWire node/device changes
+/// with 350ms trailing-edge debouncing (ignores transient Client events from wpctl/pw-dump).
+pub fn start_pipewire_watcher(
+    bg_tx: calloop::channel::Sender<crate::menu::BgMessage>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::io::Read;
+    use std::os::fd::AsRawFd;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    #[repr(C)]
+    struct PwPollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    extern "C" {
+        fn poll(fds: *mut PwPollFd, nfds: usize, timeout: i32) -> i32;
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+
+    std::thread::spawn(move || {
+        const F_GETFL: i32 = 3;
+        const F_SETFL: i32 = 4;
+        const O_NONBLOCK: i32 = 0x800;
+
+        while !stop.load(Ordering::Relaxed) {
+            let mut child = match Command::new("pw-mon")
+                .args(["--hide-props"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(c) => c,
+                Err(_) => return,
+            };
+            let Some(mut stdout) = child.stdout.take() else {
+                let _ = child.kill();
+                let _ = child.wait();
+                return;
+            };
+            let fd = stdout.as_raw_fd();
+            unsafe {
+                let fl = fcntl(fd, F_GETFL);
+                if fl >= 0 {
+                    let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+                }
+            }
+
+            let startup_until = Instant::now() + Duration::from_millis(1200);
+            let mut pending_since: Option<Instant> = None;
+            let mut parser = PwMonParser::default();
+            let mut buf = [0u8; 4096];
+            let mut line_acc = String::new();
+
+            while !stop.load(Ordering::Relaxed) {
+                let timeout_ms = if pending_since.is_some() { 350 } else { -1 };
+                let mut pfd = PwPollFd {
+                    fd,
+                    events: 0x0001,
+                    revents: 0,
+                };
+                let ret = unsafe { poll(&mut pfd, 1, timeout_ms) };
+                if ret < 0 {
+                    break;
+                }
+                let mut eof = false;
+                if (pfd.revents & (0x0001 | 0x0010)) != 0 {
+                    loop {
+                        match stdout.read(&mut buf) {
+                            Ok(0) => {
+                                eof = true;
+                                break;
+                            }
+                            Ok(n) => {
+                                let now = Instant::now();
+                                let chunk = String::from_utf8_lossy(&buf[..n]);
+                                line_acc.push_str(&chunk);
+                                while let Some(nl) = line_acc.find('\n') {
+                                    let hit = parser.feed_line(&line_acc[..nl]);
+                                    if hit && now >= startup_until && pending_since.is_none() {
+                                        pending_since = Some(now);
+                                    }
+                                    line_acc.drain(..=nl);
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                if line_acc.is_empty() {
+                                    let hit = parser.flush_block();
+                                    let now = Instant::now();
+                                    if hit && now >= startup_until && pending_since.is_none() {
+                                        pending_since = Some(now);
+                                    }
+                                }
+                                break;
+                            }
+                            Err(_) => {
+                                eof = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if let Some(first_ev) = pending_since {
+                    if ret == 0 || first_ev.elapsed() >= Duration::from_millis(350) {
+                        pending_since = None;
+                        let _ = bg_tx.send(crate::menu::BgMessage::PipeWireChanged);
+                    }
+                }
+                if eof {
+                    break;
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            if !stop.load(Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        }
+    });
+}
+
+fn format_k12_fan_status(temp_raw: Option<&str>, m1: &str, m2: &str, l1: &str, l2: &str) -> String {
+    let temp = temp_raw
+        .and_then(|s| s.trim().parse::<i32>().ok())
+        .filter(|&t| (10..120).contains(&t))
+        .map(|t| format!("{t}°C"))
+        .unwrap_or_else(|| "—".to_string());
+    if m1 == "auto" && m2 == "auto" {
+        format!("❂ {temp} · Auto")
+    } else if m1 == "curve" && m2 == "curve" {
+        format!("❂ {temp} · Curve")
+    } else if m1 == "fixed" && m2 == "fixed" && !l1.is_empty() && l1 == l2 {
+        format!("❂ {temp} · S{l1}")
+    } else {
+        format!("❂ {temp}")
+    }
+}
+
+/// Read current fan speed / temperature bar label directly from sysfs (zero shell forks).
+pub fn read_fan_bar_status_native() -> String {
+    let dev = Path::new(K12_DEV);
+    if let (Ok(m1), Ok(m2)) = (
+        fs::read_to_string(dev.join("fan1/mode")),
+        fs::read_to_string(dev.join("fan2/mode")),
+    ) {
+        let temp_raw = fs::read_to_string(dev.join("temp1/temp")).ok();
+        let l1 = fs::read_to_string(dev.join("fan1/level")).unwrap_or_default();
+        let l2 = fs::read_to_string(dev.join("fan2/level")).unwrap_or_default();
+        return format_k12_fan_status(
+            temp_raw.as_deref(),
+            m1.trim(),
+            m2.trim(),
+            l1.trim(),
+            l2.trim(),
+        );
+    }
+
+    let mut temp = String::new();
+    let mut rpm = String::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/hwmon") {
+        for ent in entries.flatten() {
+            let hw = ent.path();
+            let name = fs::read_to_string(hw.join("name")).unwrap_or_default();
+            let nt = name.trim();
+            let is_cpu_sensor = matches!(nt, "coretemp" | "k10temp" | "zenpower" | "acpitz");
+            if let Ok(files) = fs::read_dir(&hw) {
+                for f in files.flatten() {
+                    let fname = f.file_name();
+                    let fn_str = fname.to_string_lossy();
+                    if temp.is_empty()
+                        && is_cpu_sensor
+                        && fn_str.starts_with("temp")
+                        && fn_str.ends_with("_input")
+                    {
+                        if let Ok(raw) = fs::read_to_string(f.path()) {
+                            if let Ok(mv) = raw.trim().parse::<u64>() {
+                                if (10_000..120_000).contains(&mv) {
+                                    temp = format!("{}°C", mv / 1000);
+                                }
+                            }
+                        }
+                    } else if rpm.is_empty()
+                        && fn_str.starts_with("fan")
+                        && fn_str.ends_with("_input")
+                    {
+                        if let Ok(raw) = fs::read_to_string(f.path()) {
+                            let rt = raw.trim();
+                            if !rt.is_empty() && rt.chars().all(|c| c.is_ascii_digit()) {
+                                rpm = rt.to_string();
+                            }
+                        }
+                    }
+                }
+            }
+            if !temp.is_empty() && !rpm.is_empty() {
+                break;
+            }
+        }
+    }
+    if !rpm.is_empty() {
+        if !temp.is_empty() {
+            format!("❂ {temp} · {rpm} RPM")
+        } else {
+            format!("❂ {rpm} RPM")
+        }
+    } else {
+        "❂ —".to_string()
+    }
+}
+
+/// Read active power profile via ACPI sysfs or direct `busctl` property (zero bash/awk).
+pub fn read_power_profile_native() -> String {
+    let map_profile = |p: &str| -> Option<&'static str> {
+        match p {
+            "performance" => Some("⚡ Perf"),
+            "balanced" | "balanced-performance" => Some("◐ Bal"),
+            "power-saver" | "low-power" => Some("○ Eco"),
+            _ => None,
+        }
+    };
+    if let Ok(raw) = fs::read_to_string("/sys/firmware/acpi/platform_profile") {
+        if let Some(lbl) = map_profile(raw.trim()) {
+            return lbl.to_string();
+        }
+    }
+    for (svc, obj, iface) in [
+        (
+            "org.freedesktop.UPower.PowerProfiles",
+            "/org/freedesktop/UPower/PowerProfiles",
+            "org.freedesktop.UPower.PowerProfiles",
+        ),
+        (
+            "net.hadess.PowerProfiles",
+            "/net/hadess/PowerProfiles",
+            "net.hadess.PowerProfiles",
+        ),
+    ] {
+        if let Some(out) = run_capture("busctl", &["get-property", svc, obj, iface, "ActiveProfile"]) {
+            if let Some(q1) = out.find('"') {
+                let rest = &out[q1 + 1..];
+                if let Some(q2) = rest.find('"') {
+                    if let Some(lbl) = map_profile(&rest[..q2]) {
+                        return lbl.to_string();
+                    }
+                }
+            }
+        }
+    }
+    "◆ —".to_string()
+}
+
+/// Read brightness natively from backlight sysfs or runtime DDC cache before falling back to `brightness.sh`.
+pub fn read_brightness_native() -> Option<String> {
+    if let Ok(entries) = fs::read_dir("/sys/class/backlight") {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if let (Ok(cur_s), Ok(max_s)) = (
+                fs::read_to_string(p.join("brightness")),
+                fs::read_to_string(p.join("max_brightness")),
+            ) {
+                if let (Ok(cur), Ok(max)) = (
+                    cur_s.trim().parse::<u64>(),
+                    max_s.trim().parse::<u64>(),
+                ) {
+                    if max > 0 {
+                        let pct = (cur * 100 + max / 2) / max;
+                        return Some(format!("☀ {pct}%"));
+                    }
+                }
+            }
+        }
+    }
+    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".to_string());
+    let ddc_cache = Path::new(&runtime).join("helena-ddc-val");
+    if let Ok(raw) = fs::read_to_string(&ddc_cache) {
+        if let Ok(val) = raw.trim().parse::<u8>() {
+            if val <= 100 {
+                return Some(format!("☀ {val}%"));
+            }
+        }
+    }
+    run_capture(&script_path("brightness.sh"), &["get"])
+}
+
+/// Fast sysfs hash over `/sys/class/net/*/{operstate,carrier}` and `/sys/class/rfkill/*/state`
+/// to skip periodic `nmcli` forks when link/rfkill state has not changed.
+pub fn network_sysfs_fingerprint() -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    if let Ok(entries) = fs::read_dir("/sys/class/net") {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for name in names {
+            let p = Path::new("/sys/class/net").join(&name);
+            name.hash(&mut hasher);
+            if let Ok(op) = fs::read_to_string(p.join("operstate")) {
+                op.trim().hash(&mut hasher);
+            }
+            if let Ok(car) = fs::read_to_string(p.join("carrier")) {
+                car.trim().hash(&mut hasher);
+            }
+        }
+    }
+    if let Ok(entries) = fs::read_dir("/sys/class/rfkill") {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        for name in names {
+            let p = Path::new("/sys/class/rfkill").join(&name);
+            name.hash(&mut hasher);
+            if let Ok(st) = fs::read_to_string(p.join("state")) {
+                st.trim().hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// Map active audio streams to `(monitor, tag)` pairs for currently open Wayland clients.
@@ -6081,5 +6493,67 @@ Metadata, DUP: total=4.00GiB, used=1.55GiB
         }];
         let mapped2 = map_audio_streams_to_workspaces(&cider_stream, &clients);
         assert!(mapped2.contains(&("DP-3".to_string(), 7)));
+    }
+
+    #[test]
+    fn test_format_k12_fan_status() {
+        use super::format_k12_fan_status;
+        assert_eq!(
+            format_k12_fan_status(Some("48\n"), "auto", "auto", "", ""),
+            "❂ 48°C · Auto"
+        );
+        assert_eq!(
+            format_k12_fan_status(Some("55"), "curve", "curve", "", ""),
+            "❂ 55°C · Curve"
+        );
+        assert_eq!(
+            format_k12_fan_status(Some("62"), "fixed", "fixed", "3", "3"),
+            "❂ 62°C · S3"
+        );
+        assert_eq!(
+            format_k12_fan_status(None, "fixed", "auto", "1", "2"),
+            "❂ —"
+        );
+    }
+
+    #[test]
+    fn test_pw_mon_parser_ignores_clients_and_tracks_nodes() {
+        use super::PwMonParser;
+        let mut p = PwMonParser::default();
+        let feed = |p: &mut PwMonParser, block: &str| -> bool {
+            let mut hit = false;
+            for line in block.lines() {
+                hit |= p.feed_line(line);
+            }
+            hit |= p.flush_block();
+            hit
+        };
+
+        // Transient Client added/changed/removed (e.g. wpctl / pw-dump) must NOT trigger
+        assert!(!feed(
+            &mut p,
+            "added:\n\tid: 109\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Client (version 3)\n"
+        ));
+        assert!(!feed(
+            &mut p,
+            "changed:\n\tid: 109\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Client (version 3)\n"
+        ));
+        assert!(!feed(&mut p, "removed:\n\tid: 109\n"));
+
+        // Node & Device events MUST trigger, including removal of a previously seen node
+        assert!(feed(
+            &mut p,
+            "added:\n\tid: 134\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Node (version 3)\n"
+        ));
+        assert!(feed(
+            &mut p,
+            "changed:\n\tid: 134\n\tpermissions: rwxm-\n"
+        ));
+        assert!(feed(&mut p, "removed:\n\tid: 134\n"));
+        assert!(!feed(&mut p, "removed:\n\tid: 134\n"));
+        assert!(feed(
+            &mut p,
+            "changed:\n\tid: 48\n\tpermissions: rwxm-\n\ttype: PipeWire:Interface:Device (version 3)\n"
+        ));
     }
 }

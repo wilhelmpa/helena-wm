@@ -750,9 +750,87 @@ impl DesktopState {
         Some(canvas)
     }
 
+    fn clamped_cell_region(&self, x: f32, y: f32, w: f32, h: f32, pad: f32) -> (i32, i32, u32, u32) {
+        let max_w = self.width.max(1) as f32;
+        let max_h = self.height.max(1) as f32;
+        let x0 = (x - pad).floor().clamp(0.0, max_w - 1.0) as i32;
+        let y0 = (y - pad).floor().clamp(0.0, max_h - 1.0) as i32;
+        let x1 = (x + w + pad).ceil().clamp((x0 + 1) as f32, max_w) as i32;
+        let y1 = (y + h + pad).ceil().clamp((y0 + 1) as f32, max_h) as i32;
+        (x0, y0, (x1 - x0).max(1) as u32, (y1 - y0).max(1) as u32)
+    }
+
+    pub fn paint_regions(&self) -> Vec<(i32, i32, u32, u32)> {
+        let mut out = Vec::with_capacity(self.entries.len() + 1);
+        for e in &self.entries {
+            let (cx, cy, cw, ch) = self.cell_rect(e.col, e.row);
+            out.push(self.clamped_cell_region(cx, cy, cw, ch, 2.0));
+        }
+        if let Some((_, _, _, true)) = self.drag_item {
+            if let Some((tcol, trow)) = self.drag_target_cell {
+                if !self.entries.iter().any(|e| e.col == tcol && e.row == trow) {
+                    let (tx, ty, tw, th) = self.cell_rect(tcol, trow);
+                    out.push(self.clamped_cell_region(tx, ty, tw, th, 2.0));
+                }
+            }
+        }
+        out
+    }
+
+    pub fn marquee_bounds(&self) -> Option<(i32, i32, u32, u32)> {
+        let ((x0, y0), (x1, y1)) = self.marquee?;
+        let rw = (x1 - x0).abs();
+        let rh = (y1 - y0).abs();
+        if rw < 3.0 || rh < 3.0 {
+            return None;
+        }
+        Some(self.clamped_cell_region(x0.min(x1), y0.min(y1), rw, rh, 3.0))
+    }
+
+    pub fn render_marquee_only(&self, canvas: &mut Canvas, ox: f32, oy: f32, theme: &Theme) {
+        canvas.pixmap.data_mut().fill(0);
+        if let Some(((x0, y0), (x1, y1))) = self.marquee {
+            let rx = x0.min(x1) - ox;
+            let ry = y0.min(y1) - oy;
+            let rw = (x1 - x0).abs();
+            let rh = (y1 - y0).abs();
+            if rw >= 3.0 && rh >= 3.0 {
+                let mfill = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 48);
+                let mbd = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 210);
+                canvas.fill_rounded_rect(rx, ry, rw, rh, 4.0, mfill);
+                canvas.stroke_rounded_rect(rx, ry, rw, rh, 4.0, 1.5, mbd);
+            }
+        }
+    }
+
     pub fn render_into(
         &mut self,
         canvas: &mut Canvas,
+        theme: &Theme,
+        text: &mut TextEngine,
+        icon_resolver: &mut IconResolver,
+    ) {
+        self.render_into_region(
+            canvas,
+            0.0,
+            0.0,
+            self.width as f32,
+            self.height as f32,
+            true,
+            theme,
+            text,
+            icon_resolver,
+        );
+    }
+
+    pub fn render_into_region(
+        &mut self,
+        canvas: &mut Canvas,
+        ox: f32,
+        oy: f32,
+        rw: f32,
+        rh: f32,
+        include_marquee: bool,
         theme: &Theme,
         text: &mut TextEngine,
         icon_resolver: &mut IconResolver,
@@ -764,9 +842,19 @@ impl DesktopState {
             Some((d_idx, _, _, true)) => Some(d_idx),
             _ => None,
         };
+        let rx1 = ox + rw;
+        let ry1 = oy + rh;
+        let intersects = |x: f32, y: f32, w: f32, h: f32| -> bool {
+            x + w > ox && x < rx1 && y + h > oy && y < ry1
+        };
 
         for (i, e) in self.entries.iter().enumerate() {
-            let (cx, cy, cw, ch) = self.cell_rect(e.col, e.row);
+            let (rcx, rcy, cw, ch) = self.cell_rect(e.col, e.row);
+            if !intersects(rcx, rcy, cw, ch) {
+                continue;
+            }
+            let cx = rcx - ox;
+            let cy = rcy - oy;
             let is_sel = self.selected.contains(&e.file_name);
             let is_hov = self.hover_idx == Some(i) && lifted_idx.is_none();
 
@@ -821,48 +909,54 @@ impl DesktopState {
         // Target grid cell outline (ghost icon itself rides smoothly on mango-drag-ghost overlay)
         if let Some(d_idx) = lifted_idx {
             if let Some((tcol, trow)) = self.drag_target_cell {
-                let (tx, ty, tw, th) = self.cell_rect(tcol, trow);
-                let dragging_file = self
-                    .entries
-                    .get(d_idx)
-                    .map_or(false, |e| e.kind == DesktopEntryKind::File);
-                let drop_target = if dragging_file {
-                    self.entries.iter().find(|e| e.col == tcol && e.row == trow)
-                } else {
-                    None
-                };
-                match drop_target.map(|e| (e.kind, e.is_dir)) {
-                    Some((DesktopEntryKind::Trash, _)) => {
-                        let fill = Rgba::new(theme.alert_bg.r, theme.alert_bg.g, theme.alert_bg.b, 140);
-                        canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, fill);
-                        canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 2.0, theme.alert_fg);
-                    }
-                    Some((DesktopEntryKind::Home, _)) | Some((DesktopEntryKind::File, true)) => {
-                        let fill = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 95);
-                        canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, fill);
-                        canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 2.0, theme.active_bg);
-                    }
-                    _ => {
-                        let ghost_bd = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 190);
-                        let ghost_bg = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 36);
-                        canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, ghost_bg);
-                        canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 1.5, ghost_bd);
+                let (rtx, rty, tw, th) = self.cell_rect(tcol, trow);
+                if intersects(rtx, rty, tw, th) {
+                    let tx = rtx - ox;
+                    let ty = rty - oy;
+                    let dragging_file = self
+                        .entries
+                        .get(d_idx)
+                        .map_or(false, |e| e.kind == DesktopEntryKind::File);
+                    let drop_target = if dragging_file {
+                        self.entries.iter().find(|e| e.col == tcol && e.row == trow)
+                    } else {
+                        None
+                    };
+                    match drop_target.map(|e| (e.kind, e.is_dir)) {
+                        Some((DesktopEntryKind::Trash, _)) => {
+                            let fill = Rgba::new(theme.alert_bg.r, theme.alert_bg.g, theme.alert_bg.b, 140);
+                            canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, fill);
+                            canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 2.0, theme.alert_fg);
+                        }
+                        Some((DesktopEntryKind::Home, _)) | Some((DesktopEntryKind::File, true)) => {
+                            let fill = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 95);
+                            canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, fill);
+                            canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 2.0, theme.active_bg);
+                        }
+                        _ => {
+                            let ghost_bd = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 190);
+                            let ghost_bg = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 36);
+                            canvas.fill_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, ghost_bg);
+                            canvas.stroke_rounded_rect(tx + 3.0, ty + 3.0, tw - 6.0, th - 6.0, 10.0, 1.5, ghost_bd);
+                        }
                     }
                 }
             }
         }
 
         // Rubberband marquee selection
-        if let Some(((x0, y0), (x1, y1))) = self.marquee {
-            let rx = x0.min(x1);
-            let ry = y0.min(y1);
-            let rw = (x1 - x0).abs();
-            let rh = (y1 - y0).abs();
-            if rw >= 3.0 && rh >= 3.0 {
-                let mfill = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 48);
-                let mbd = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 210);
-                canvas.fill_rounded_rect(rx, ry, rw, rh, 4.0, mfill);
-                canvas.stroke_rounded_rect(rx, ry, rw, rh, 4.0, 1.5, mbd);
+        if include_marquee {
+            if let Some(((x0, y0), (x1, y1))) = self.marquee {
+                let rx = x0.min(x1) - ox;
+                let ry = y0.min(y1) - oy;
+                let rw_m = (x1 - x0).abs();
+                let rh_m = (y1 - y0).abs();
+                if rw_m >= 3.0 && rh_m >= 3.0 {
+                    let mfill = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 48);
+                    let mbd = Rgba::new(theme.active_bg.r, theme.active_bg.g, theme.active_bg.b, 210);
+                    canvas.fill_rounded_rect(rx, ry, rw_m, rh_m, 4.0, mfill);
+                    canvas.stroke_rounded_rect(rx, ry, rw_m, rh_m, 4.0, 1.5, mbd);
+                }
             }
         }
     }
@@ -1156,5 +1250,28 @@ fn save_positions(pos: &HashMap<String, (usize, usize)>) {
     }
     if let Ok(json) = serde_json::to_string_pretty(pos) {
         let _ = fs::write(p, json);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paint_regions_are_compact_even_across_opposite_corners() {
+        let mut st = DesktopState::new();
+        st.width = 1920;
+        st.height = 1280;
+        let regions = st.paint_regions();
+        assert!(!regions.is_empty());
+        let area: u64 = regions.iter().map(|&(_, _, w, h)| w as u64 * h as u64).sum();
+        assert!(
+            area < (1920 * 1280) / 10,
+            "expected compact per-cell area (<10% of screen), got {area}"
+        );
+        assert!(st.marquee_bounds().is_none());
+
+        st.marquee = Some(((500.0, 500.0), (800.0, 750.0)));
+        assert!(st.marquee_bounds().is_some());
     }
 }

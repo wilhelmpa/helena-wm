@@ -357,6 +357,7 @@ pub enum BgMessage {
     BtrfsLoaded(BtrfsState),
     BtrfsActionDone(Result<String, String>, BtrfsState),
     AudioWorkspaces(HashSet<(String, i32)>),
+    PipeWireChanged,
     PolkitPrompt(PolkitPromptState),
     PolkitCancel(String),
 }

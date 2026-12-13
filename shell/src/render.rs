@@ -1,6 +1,7 @@
 use crate::system::BarEdge;
 use crate::theme::Rgba;
 use cosmic_text::{Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, Weight};
+use std::collections::HashMap;
 use tiny_skia::{
     FillRule, LineCap, Mask, Paint, PathBuilder, Pixmap, Rect, Stroke, Transform,
 };
@@ -11,6 +12,7 @@ pub struct TextEngine {
     pub ui_family: &'static str,
     pub font_scale: f32,
     pub font_weight: Weight,
+    width_cache: HashMap<(String, u16), f32>,
 }
 
 impl TextEngine {
@@ -26,11 +28,16 @@ impl TextEngine {
             ui_family: if has_inter { "Inter" } else { "Adwaita Sans" },
             font_scale: 1.0,
             font_weight: Weight::MEDIUM,
+            width_cache: HashMap::with_capacity(128),
         }
     }
 
     pub fn set_font_scale_pct(&mut self, pct: u8) {
-        self.font_scale = (pct.clamp(85, 130) as f32) / 100.0;
+        let ns = (pct.clamp(85, 130) as f32) / 100.0;
+        if (self.font_scale - ns).abs() > 0.0001 {
+            self.font_scale = ns;
+            self.width_cache.clear();
+        }
     }
 
     pub fn set_font_weight(&mut self, weight: u16) {
@@ -41,7 +48,11 @@ impl TextEngine {
             550..=649 => 600,
             _ => 700,
         };
-        self.font_weight = Weight(w);
+        let nw = Weight(w);
+        if self.font_weight != nw {
+            self.font_weight = nw;
+            self.width_cache.clear();
+        }
     }
 
     pub fn measure_width(&mut self, text: &str, font_px: f32) -> f32 {
@@ -49,6 +60,13 @@ impl TextEngine {
             return 0.0;
         }
         let eff_px = (font_px * self.font_scale).max(6.0);
+        let px_key = (eff_px * 10.0).round() as u16;
+        if let Some(&cached) = self
+            .width_cache
+            .get(&(text.to_string(), px_key))
+        {
+            return cached;
+        }
         let metrics = Metrics::new(eff_px, eff_px * 1.35);
         let mut buf = Buffer::new(&mut self.font_system, metrics);
         let attrs = Attrs::new()
@@ -57,10 +75,16 @@ impl TextEngine {
         buf.set_size(&mut self.font_system, Some(10_000.0), Some(eff_px * 2.0));
         buf.set_text(&mut self.font_system, text, attrs, Shaping::Advanced);
         buf.shape_until_scroll(&mut self.font_system, false);
-        buf.layout_runs()
+        let w = buf
+            .layout_runs()
             .next()
             .map(|r| r.line_w)
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        if self.width_cache.len() >= 512 {
+            self.width_cache.clear();
+        }
+        self.width_cache.insert((text.to_string(), px_key), w);
+        w
     }
 
     pub fn ellipsize(&mut self, text: &str, font_px: f32, max_w: f32) -> String {
@@ -668,12 +692,10 @@ impl Canvas {
         let n = src.len().min(dst.len()) & !3;
         for (s, d) in src[..n].chunks_exact(4).zip(dst[..n].chunks_exact_mut(4)) {
             if s[3] == 0 {
-                if d[3] != 0 || d[0] != 0 || d[1] != 0 || d[2] != 0 {
-                    d[0] = 0;
-                    d[1] = 0;
-                    d[2] = 0;
-                    d[3] = 0;
-                }
+                d[0] = 0;
+                d[1] = 0;
+                d[2] = 0;
+                d[3] = 0;
             } else {
                 d[0] = s[2]; // B
                 d[1] = s[1]; // G

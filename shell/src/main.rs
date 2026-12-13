@@ -31,7 +31,7 @@ use crate::system::{
     control_media, format_clock, get_all_clients, get_all_monitors, is_dnd_enabled, launch_app,
     load_desktop_apps, map_audio_streams_to_workspaces, match_app_for_client,
     match_media_player_client, mmsg_dispatch, mmsg_dispatch_sync, read_all_media_statuses,
-    read_audio_active_streams, read_audio_label, read_fan_state, run_capture,
+    read_audio_active_streams, read_audio_label, read_fan_state,
     running_mango_supports_minimize_direction, save_shell_config, script_path,
     select_media_for_key, select_media_for_monitor, sync_mango_minimize_direction, BarEdge,
     BarStyle, ClientInfo, MediaStatus, MonitorState,
@@ -69,7 +69,8 @@ use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState, Reg
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::reexports::client::globals::registry_queue_init;
 use smithay_client_toolkit::reexports::client::protocol::{
-    wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
+    wl_buffer, wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_subsurface::WlSubsurface,
+    wl_surface,
 };
 use smithay_client_toolkit::reexports::client::{Connection, Proxy, QueueHandle, WEnum};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
@@ -87,9 +88,10 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shm::raw::RawPool;
 use smithay_client_toolkit::shm::slot::SlotPool;
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::subcompositor::SubcompositorState;
 use smithay_client_toolkit::{
     delegate_compositor, delegate_keyboard, delegate_layer, delegate_output, delegate_pointer,
-    delegate_registry, delegate_seat, delegate_shm,
+    delegate_registry, delegate_seat, delegate_shm, delegate_subcompositor,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -212,6 +214,18 @@ struct CaptureOverlay {
     frame_sent_at: Option<Instant>,
 }
 
+struct DesktopSubLayer {
+    surface: wl_surface::WlSurface,
+    subsurface: WlSubsurface,
+}
+
+impl Drop for DesktopSubLayer {
+    fn drop(&mut self) {
+        self.subsurface.destroy();
+        self.surface.destroy();
+    }
+}
+
 struct DesktopOverlay {
     output: wl_output::WlOutput,
     connector: String,
@@ -221,9 +235,24 @@ struct DesktopOverlay {
     configured: bool,
     dirty: bool,
     state: DesktopState,
-    cached_canvas: Option<Canvas>,
+    backdrop_viewport: Option<WpViewport>,
+    backdrop_attached: bool,
+    icon_layers: Vec<DesktopSubLayer>,
+    icon_pool: SlotPool,
+    marquee_layer: Option<DesktopSubLayer>,
+    marquee_pool: Option<SlotPool>,
     frame_pending: bool,
     frame_sent_at: Option<Instant>,
+}
+
+impl Drop for DesktopOverlay {
+    fn drop(&mut self) {
+        self.marquee_layer = None;
+        self.icon_layers.clear();
+        if let Some(vp) = self.backdrop_viewport.take() {
+            vp.destroy();
+        }
+    }
 }
 
 struct DesktopDragGhost {
@@ -338,6 +367,7 @@ struct AppState {
     seat_state: SeatState,
     output_state: OutputState,
     compositor_state: CompositorState,
+    subcompositor: Option<SubcompositorState>,
     shm_state: Shm,
     layer_shell: LayerShell,
 
@@ -465,6 +495,27 @@ impl AppState {
         }
     }
 
+    fn request_audio_workspaces_refresh(&self) {
+        if let Ok(mut set) = self.inflight_status.lock() {
+            if !set.insert("audio_ws".to_string()) {
+                return;
+            }
+        } else {
+            return;
+        }
+        let clients_snap = self.clients.clone();
+        let tx = self.bg_tx.clone();
+        let inflight = Arc::clone(&self.inflight_status);
+        thread::spawn(move || {
+            let streams = read_audio_active_streams();
+            let mapped = map_audio_streams_to_workspaces(&streams, &clients_snap);
+            if let Ok(mut s) = inflight.lock() {
+                s.remove("audio_ws");
+            }
+            let _ = tx.send(BgMessage::AudioWorkspaces(mapped));
+        });
+    }
+
     fn request_status_refresh(&self, target: &str) {
         let list: &[&str] = if target == "all" {
             &["fan", "powerprofile", "brightness", "audio", "network", "media", "btrfs"]
@@ -523,9 +574,9 @@ impl AppState {
                     return;
                 }
                 let val = match key.as_str() {
-                    "fan" => run_capture(&script_path("fan-status.sh"), &[]),
-                    "powerprofile" => run_capture(&script_path("power-profile.sh"), &["status"]),
-                    "brightness" => run_capture(&script_path("brightness.sh"), &["get"]),
+                    "fan" => Some(crate::system::read_fan_bar_status_native()),
+                    "powerprofile" => Some(crate::system::read_power_profile_native()),
+                    "brightness" => crate::system::read_brightness_native(),
                     "audio" => Some(read_audio_label()),
                     _ => None,
                 };
@@ -2591,6 +2642,7 @@ impl AppState {
                 bar.reveal_hide_at = Some(Instant::now() + Duration::from_millis(380));
             }
         }
+        self.menu.icon_resolver.trim_cache();
         self.pending_trim = true;
         unsafe {
             malloc_trim(0);
@@ -2801,25 +2853,140 @@ impl AppState {
         let lw = d.state.width.max(1);
         let lh = d.state.height.max(1);
         let sc = d.scale.max(1);
-        let need_new = d.cached_canvas.as_ref().map_or(true, |c| {
-            c.scale != sc
-                || c.pixmap.width() != lw * (sc as u32)
-                || c.pixmap.height() != lh * (sc as u32)
-        });
-        if need_new {
-            d.cached_canvas = Canvas::new(lw, lh, sc);
+
+        if let (Some(ref vp), Some(ref sc_mgr)) =
+            (d.backdrop_viewport.as_ref(), self.subcompositor.as_ref())
+        {
+            vp.set_destination(lw as i32, lh as i32);
+            if !d.backdrop_attached {
+                if let Ok((buf, data)) = d.pool.create_buffer(1, 1, 4, wl_shm::Format::Argb8888) {
+                    data[..4].fill(0);
+                    let psurf = d.layer.wl_surface();
+                    psurf.set_buffer_scale(1);
+                    let _ = buf.attach_to(psurf);
+                    psurf.damage_buffer(0, 0, 1, 1);
+                    d.backdrop_attached = true;
+                }
+            }
+
+            let regions = d.state.paint_regions();
+            if d.icon_layers.len() > regions.len() {
+                d.icon_layers.truncate(regions.len());
+            }
+            while d.icon_layers.len() < regions.len() {
+                let (sub, surf) = sc_mgr.create_subsurface(d.layer.wl_surface().clone(), &self.qh);
+                if let Ok(empty_reg) = Region::new(&self.compositor_state) {
+                    surf.set_input_region(Some(empty_reg.wl_region()));
+                }
+                sub.place_above(d.layer.wl_surface());
+                d.icon_layers.push(DesktopSubLayer {
+                    surface: surf,
+                    subsurface: sub,
+                });
+            }
+
+            for (layer, (rx, ry, rw, rh)) in d.icon_layers.iter().zip(regions.iter().copied()) {
+                let pw = (rw * sc as u32).max(1) as i32;
+                let ph = (rh * sc as u32).max(1) as i32;
+                let Some(mut canvas) = Canvas::new(rw, rh, sc) else {
+                    continue;
+                };
+                d.state.render_into_region(
+                    &mut canvas,
+                    rx as f32,
+                    ry as f32,
+                    rw as f32,
+                    rh as f32,
+                    false,
+                    &self.theme,
+                    &mut self.text,
+                    &mut self.menu.icon_resolver,
+                );
+                if let Ok((buf, data)) =
+                    d.icon_pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888)
+                {
+                    canvas.write_wl_argb8888(data);
+                    layer.subsurface.set_position(rx, ry);
+                    layer.surface.set_buffer_scale(sc);
+                    let _ = buf.attach_to(&layer.surface);
+                    layer.surface.damage_buffer(0, 0, pw, ph);
+                    layer.surface.commit();
+                }
+            }
+
+            if let Some((mx, my, mw, mh)) = d.state.marquee_bounds() {
+                if d.marquee_layer.is_none() {
+                    let (sub, surf) =
+                        sc_mgr.create_subsurface(d.layer.wl_surface().clone(), &self.qh);
+                    if let Ok(empty_reg) = Region::new(&self.compositor_state) {
+                        surf.set_input_region(Some(empty_reg.wl_region()));
+                    }
+                    let anchor = d
+                        .icon_layers
+                        .last()
+                        .map(|l| &l.surface)
+                        .unwrap_or_else(|| d.layer.wl_surface());
+                    sub.place_above(anchor);
+                    d.marquee_layer = Some(DesktopSubLayer {
+                        surface: surf,
+                        subsurface: sub,
+                    });
+                }
+                if d.marquee_pool.is_none() {
+                    d.marquee_pool = SlotPool::new(256 * 1024, &self.shm_state).ok();
+                }
+                if let (Some(ref ml), Some(ref mut mp)) =
+                    (d.marquee_layer.as_ref(), d.marquee_pool.as_mut())
+                {
+                    let pw = (mw * sc as u32).max(1) as i32;
+                    let ph = (mh * sc as u32).max(1) as i32;
+                    if let Some(mut canvas) = Canvas::new(mw, mh, sc) {
+                        d.state.render_marquee_only(
+                            &mut canvas,
+                            mx as f32,
+                            my as f32,
+                            &self.theme,
+                        );
+                        if let Ok((buf, data)) =
+                            mp.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888)
+                        {
+                            canvas.write_wl_argb8888(data);
+                            ml.subsurface.set_position(mx, my);
+                            ml.surface.set_buffer_scale(sc);
+                            let _ = buf.attach_to(&ml.surface);
+                            ml.surface.damage_buffer(0, 0, pw, ph);
+                            ml.surface.commit();
+                        }
+                    }
+                }
+            } else {
+                let had_marquee = d.marquee_layer.take().is_some() | d.marquee_pool.take().is_some();
+                if had_marquee {
+                    self.pending_trim = true;
+                }
+            }
+
+            let psurf = d.layer.wl_surface();
+            psurf.frame(&self.qh, psurf.clone());
+            d.frame_pending = true;
+            d.frame_sent_at = Some(Instant::now());
+            psurf.commit();
+            return;
         }
-        let Some(ref mut canvas) = d.cached_canvas else {
+
+        let Some(mut canvas) = Canvas::new(lw, lh, sc) else {
             return;
         };
         d.state
-            .render_into(canvas, &self.theme, &mut self.text, &mut self.menu.icon_resolver);
+            .render_into(&mut canvas, &self.theme, &mut self.text, &mut self.menu.icon_resolver);
         let pw = canvas.pixmap.width() as i32;
         let ph = canvas.pixmap.height() as i32;
         let Ok((buf, data)) = d.pool.create_buffer(pw, ph, pw * 4, wl_shm::Format::Argb8888) else {
             return;
         };
         canvas.write_wl_argb8888(data);
+        drop(canvas);
+        self.pending_trim = true;
         let surf = d.layer.wl_surface();
         surf.set_buffer_scale(sc);
         let _ = buf.attach_to(surf);
@@ -3662,7 +3829,11 @@ impl OutputHandler for AppState {
             None => self.desktop.is_none(),
         };
         if want_desktop && cur_desktop_conn.as_deref() != Some(connector.as_str()) {
-            if let Ok(dpool) = SlotPool::new(1024 * 1024, &self.shm_state) {
+            const ICON_INIT_CAP: usize = 512 * 1024;
+            if let (Ok(dpool), Ok(ipool)) = (
+                SlotPool::new(4096, &self.shm_state),
+                SlotPool::new(ICON_INIT_CAP, &self.shm_state),
+            ) {
                 let dsurf = self.compositor_state.create_surface(qh);
                 let dlayer = self.layer_shell.create_layer_surface(
                     qh,
@@ -3676,6 +3847,12 @@ impl OutputHandler for AppState {
                 dlayer.set_exclusive_zone(-1);
                 dlayer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
                 dlayer.set_size(0, 0);
+
+                let backdrop_viewport = self
+                    .viewporter
+                    .as_ref()
+                    .map(|vp| vp.get_viewport(dlayer.wl_surface(), qh, ()));
+
                 dlayer.commit();
                 let mut dstate = DesktopState::new();
                 dstate.set_bar_layout(edge, thick + (bar_float_margin(style, gap_outer) as u32));
@@ -3688,7 +3865,12 @@ impl OutputHandler for AppState {
                     configured: false,
                     dirty: true,
                     state: dstate,
-                    cached_canvas: None,
+                    backdrop_viewport,
+                    backdrop_attached: false,
+                    icon_layers: Vec::new(),
+                    icon_pool: ipool,
+                    marquee_layer: None,
+                    marquee_pool: None,
                     frame_pending: false,
                     frame_sent_at: None,
                 });
@@ -3752,6 +3934,10 @@ impl OutputHandler for AppState {
         let oid = output.id().protocol_id();
         self.gamma.remove_output(oid);
         self.bars.retain(|b| b.output.id().protocol_id() != oid);
+        if self.desktop.as_ref().map(|d| d.output.id().protocol_id()) == Some(oid) {
+            self.desktop = None;
+            self.close_drag_ghost();
+        }
         let mut i = 0;
         while i < self.wallpaper_anims.len() {
             if self.wallpaper_anims[i].output.id().protocol_id() == oid {
@@ -5442,9 +5628,9 @@ impl AppState {
             thread::sleep(Duration::from_millis(80));
             let val = match target {
                 "audio" => Some(read_audio_label()),
-                "powerprofile" => run_capture(&script_path("power-profile.sh"), &["status"]),
-                "brightness" => run_capture(&script_path("brightness.sh"), &["get"]),
-                "fan" => run_capture(&script_path("fan-status.sh"), &[]),
+                "powerprofile" => Some(crate::system::read_power_profile_native()),
+                "brightness" => crate::system::read_brightness_native(),
+                "fan" => Some(crate::system::read_fan_bar_status_native()),
                 _ => None,
             };
             if let Some(v) = val {
@@ -5464,6 +5650,7 @@ impl ProvidesRegistryState for AppState {
 }
 
 delegate_compositor!(AppState);
+delegate_subcompositor!(AppState);
 delegate_output!(AppState);
 delegate_shm!(AppState);
 delegate_seat!(AppState);
@@ -6313,6 +6500,10 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
                 state.redraw_dirty_bars();
             }
         }
+        BgMessage::PipeWireChanged => {
+            state.request_audio_workspaces_refresh();
+            state.request_status_refresh("audio");
+        }
         BgMessage::PolkitPrompt(prompt) => {
             if state.menu.polkit_prompt.is_some() {
                 state.menu.respond_polkit(false);
@@ -6341,6 +6532,9 @@ fn handle_bg_message(msg: BgMessage, state: &mut AppState) {
 }
 
 fn main() {
+    if std::env::var_os("RAYON_NUM_THREADS").is_none() {
+        std::env::set_var("RAYON_NUM_THREADS", "1");
+    }
     unsafe {
         mallopt(M_ARENA_MAX, 2);
     }
@@ -6360,6 +6554,7 @@ fn main() {
     let (sock_path, sock_listener) = bind_socket_listener();
     start_monitor_watcher(bg_tx.clone(), Arc::clone(&stop), Arc::clone(&watch_mon_child));
     start_desktop_watcher(bg_tx.clone(), Arc::clone(&stop));
+    crate::system::start_pipewire_watcher(bg_tx.clone(), Arc::clone(&stop));
 
     let min_tracker = MinimizePositionTracker::new();
     min_tracker.start(bg_tx.clone());
@@ -6424,11 +6619,15 @@ fn main() {
     let init_mon_names: Vec<String> = initial_monitors.keys().cloned().collect();
     crate::system::sync_all_workspace_names_to_wm(&menu_state.shell_config, &init_mon_names);
 
+    let compositor_state = CompositorState::bind(&globals, &qh).expect("wl_compositor unavailable");
+    let subcompositor = SubcompositorState::bind(compositor_state.wl_compositor().clone(), &globals, &qh).ok();
+
     let mut state = AppState {
         registry_state: RegistryState::new(&globals),
         seat_state: SeatState::new(&globals, &qh),
         output_state: OutputState::new(&globals, &qh),
-        compositor_state: CompositorState::bind(&globals, &qh).expect("wl_compositor unavailable"),
+        compositor_state,
+        subcompositor,
         shm_state: Shm::bind(&globals, &qh).expect("wl_shm unavailable"),
         layer_shell: LayerShell::bind(&globals, &qh).expect("zwlr_layer_shell_v1 unavailable"),
         qh,
@@ -6564,7 +6763,7 @@ fn main() {
         }
     });
 
-    // Adaptive ~12.5fps animation tick when live wallpaper overlays are active, else 1s idle check
+    // Adaptive ~12.5fps animation tick when live wallpaper overlays are active, else 30s idle check
     let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_millis(80)), move |_, _, state| {
         if state.menu.shell_config.wallpaper_anim_enabled {
             if !state.wallpaper_anims.is_empty() {
@@ -6575,12 +6774,13 @@ fn main() {
                 return TimeoutAction::ToDuration(Duration::from_millis(250));
             }
         }
-        TimeoutAction::ToDuration(Duration::from_millis(1000))
+        TimeoutAction::ToDuration(Duration::from_secs(30))
     });
 
-    // Adaptive periodic tick: 1s idle cadence (200ms only while a fullscreen bar auto-hide timer is pending)
+    // Adaptive periodic tick: 1s idle cadence (180ms only while a fullscreen/auto-hide/text timer is active)
     let mut sec_ticks: u64 = 0;
     let mut last_sec_tick = Instant::now();
+    let mut last_net_fp: Option<u64> = None;
     let _ = loop_handle.insert_source(Timer::from_duration(Duration::from_millis(1000)), move |_, _, state| {
         let now = Instant::now();
         if state.menu.tick_caret_blink(now) {
@@ -6646,32 +6846,30 @@ fn main() {
                 state.mark_all_bars_dirty();
                 state.redraw_dirty_bars();
             }
-            if sec_ticks == 2 || sec_ticks % 3 == 0 {
+            if sec_ticks == 4 {
+                state.pending_trim = true;
+            }
+            if sec_ticks == 2 || sec_ticks % 30 == 0 {
+                state.request_audio_workspaces_refresh();
+            }
+            if (!state.media_players.is_empty() && sec_ticks % 6 == 0) || sec_ticks % 15 == 0 {
+                state.request_status_refresh("media");
+            }
+            if sec_ticks % 10 == 0 {
                 if let Ok(mut set) = state.inflight_status.lock() {
-                    if set.insert("audio_ws".to_string()) {
-                        let clients_snap = state.clients.clone();
-                        let tx = state.bg_tx.clone();
+                    if set.insert("notif".to_string()) {
+                        let notif_tx = state.bg_tx.clone();
                         let inflight = Arc::clone(&state.inflight_status);
                         thread::spawn(move || {
-                            let streams = read_audio_active_streams();
-                            let mapped = map_audio_streams_to_workspaces(&streams, &clients_snap);
+                            let dnd = is_dnd_enabled();
+                            let cnt = crate::system::list_mako_history().len();
                             if let Ok(mut s) = inflight.lock() {
-                                s.remove("audio_ws");
+                                s.remove("notif");
                             }
-                            let _ = tx.send(BgMessage::AudioWorkspaces(mapped));
+                            let _ = notif_tx.send(BgMessage::NotifSummary(dnd, cnt));
                         });
                     }
                 }
-            }
-            if sec_ticks % 5 == 0 {
-                state.request_status_refresh("audio");
-                state.request_status_refresh("media");
-                let notif_tx = state.bg_tx.clone();
-                thread::spawn(move || {
-                    let dnd = is_dnd_enabled();
-                    let cnt = crate::system::list_mako_history().len();
-                    let _ = notif_tx.send(BgMessage::NotifSummary(dnd, cnt));
-                });
             }
             if sec_ticks == 3 || sec_ticks % 60 == 0 {
                 state.evaluate_calendar_alerts();
@@ -6696,16 +6894,17 @@ fn main() {
                 state.menu.fan_state = read_fan_state();
                 state.redraw_menu();
             }
-            if sec_ticks % 4 == 0 {
+            if sec_ticks % 5 == 0 {
                 state.request_status_refresh("fan");
-            }
-            if sec_ticks % 8 == 0 {
-                state.request_status_refresh("network");
-            }
-            if sec_ticks % 15 == 0 {
-                state.request_status_refresh("powerprofile");
+                let cur_fp = crate::system::network_sysfs_fingerprint();
+                if last_net_fp != Some(cur_fp) || sec_ticks % 40 == 0 {
+                    last_net_fp = Some(cur_fp);
+                    state.request_status_refresh("network");
+                }
             }
             if sec_ticks % 30 == 0 {
+                state.request_status_refresh("audio");
+                state.request_status_refresh("powerprofile");
                 state.request_status_refresh("brightness");
             }
             if sec_ticks % 60 == 0 && state.status.has_btrfs {
