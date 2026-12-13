@@ -84,8 +84,8 @@ Helena places invisible `4×4 px` `Layer::Overlay` corner sensors (`sync_hot_cor
 > - **File-Level Precision:** Pick **Full Helena Desktop**, **Minimal** (compositor + shell only; keeps existing GTK/icons/Ghostty/Mako), or **Custom Selection**.
 
 ```bash
-git clone https://github.com/wilhelmpa/helena.git ~/Projekte/helena
-cd ~/Projekte/helena
+git clone https://github.com/wilhelmpa/helena-wm.git ~/helena-wm
+cd ~/helena-wm
 ./install.sh
 ```
 
