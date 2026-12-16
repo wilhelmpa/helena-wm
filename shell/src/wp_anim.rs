@@ -158,6 +158,9 @@ impl AnimScene {
             || lower.contains("arch-concrete")
             || lower.contains("alpine-pines")
             || lower.contains("iceland")
+            || lower.contains("mist")
+            || lower.contains("cliffside")
+            || lower.contains("temple")
         {
             Some(Self::AuroraMist)
         } else {
@@ -1305,6 +1308,10 @@ mod tests {
         );
         assert_eq!(
             AnimScene::from_wallpaper_path("/tmp/mango-aurora-silk-4k.jpg"),
+            Some(AnimScene::AuroraMist)
+        );
+        assert_eq!(
+            AnimScene::from_wallpaper_path("/tmp/mango-cinema-cliffside-temple-mist.jpg"),
             Some(AnimScene::AuroraMist)
         );
         assert_eq!(
